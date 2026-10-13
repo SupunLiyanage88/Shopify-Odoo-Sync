@@ -31,6 +31,7 @@ pnpm-lock.yaml
 
 
 !.env.example
+!.env.production.example
 !package-lock.json
 .tmp/
 .superpowers/
