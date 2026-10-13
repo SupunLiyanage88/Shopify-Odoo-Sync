@@ -1,10 +1,11 @@
 import { expect, test, vi } from "vitest";
 import db from "../app/db.server";
-import { activate, fakeOdoo } from "./fixtures";
+import { activate, fakeOdoo, mapping } from "./fixtures";
 import {
   processOdooDelivery,
   checkOdooConnection,
   odooCall,
+  resolveProducts,
 } from "../app/sync/odoo.server";
 vi.mock("node:dns/promises", () => ({
   lookup: async () => [{ address: "8.8.8.8", family: 4 }],
@@ -27,6 +28,35 @@ test("paid quantity two creates one proper outgoing delivery and replay stays at
     deliveryId: 42,
   });
 });
+
+test("Odoo Online uom_id is used for creation and validation without repeat deduction", async () => {
+  const { state } = fakeOdoo();
+  state.onlineUom = true;
+  const job = await activate();
+  await processOdooDelivery(job.id);
+  await processOdooDelivery(job.id);
+  expect(state.stock).toBe(8);
+  expect(state.creates).toBe(1);
+  expect(state.validates).toBe(1);
+});
+
+test("Odoo Online optional tracking accepts empty By Quantity mode", async () => {
+  const { state } = fakeOdoo();
+  state.optionalTracking = true;
+  state.tracking = false;
+  expect((await resolveProducts(["SKU-1"], mapping)).get("SKU-1")?.id).toBe(10);
+});
+
+test.each([false, "lot", "serial"] as const)(
+  "tracking remains blocked without compatible metadata: %s",
+  async (tracking) => {
+    const { state } = fakeOdoo();
+    state.tracking = tracking;
+    await expect(resolveProducts(["SKU-1"], mapping)).rejects.toThrow(
+      "only stock-tracked",
+    );
+  },
+);
 test.each([
   { matches: 0 },
   { matches: 2 },

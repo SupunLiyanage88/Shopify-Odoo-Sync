@@ -6,7 +6,6 @@ const env = {
 };
 for (const args of [
   ["scripts/init-db.mjs"],
-  ["node_modules/prisma/build/index.js", "generate"],
   ["node_modules/prisma/build/index.js", "migrate", "deploy"],
 ])
   execFileSync(process.execPath, args, { env, stdio: "inherit" });

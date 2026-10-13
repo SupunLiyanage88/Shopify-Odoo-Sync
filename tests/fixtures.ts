@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import db from "../app/db.server";
 import { enqueuePaidOrder, workerOwner } from "../app/sync/jobs.server";
 type MoveValues = {
+  uom_id?: number;
   product_id: number;
   product_uom: number;
   product_uom_qty: number;
@@ -104,7 +105,9 @@ export function fakeOdoo() {
     stock: 10,
     reserved: 0,
     insufficient: false,
-    tracking: "none",
+    tracking: "none" as string | false,
+    optionalTracking: false,
+    onlineUom: false,
     matches: 1,
     unit: 1,
     kit: false,
@@ -171,7 +174,23 @@ export function fakeOdoo() {
               { id: 4, usage: "customer", company_id: false },
             ];
     else if (model === "product.product" && method === "fields_get")
-      result = { is_kits: { type: "boolean" } };
+      result = {
+        is_kits: { type: "boolean" },
+        tracking: {
+          type: "selection",
+          required: !state.optionalTracking,
+          selection: state.optionalTracking
+            ? [
+                ["lot", "By Lots"],
+                ["serial", "By Serial"],
+              ]
+            : [
+                ["none", "By Quantity"],
+                ["lot", "By Lots"],
+                ["serial", "By Serial"],
+              ],
+        },
+      };
     else if (model === "product.product") {
       if (method === "read" && state.onStockRead) await state.onStockRead();
       result = Array.from({ length: state.matches }, (_, i) => ({
@@ -186,13 +205,21 @@ export function fakeOdoo() {
         is_kits: state.kit,
         free_qty: state.stock - state.reserved,
       }));
+    } else if (model === "stock.move" && method === "fields_get") {
+      result = {
+        [state.onlineUom ? "uom_id" : "product_uom"]: { type: "many2one" },
+      };
+    } else if (model === "stock.move.line" && method === "fields_get") {
+      result = {
+        [state.onlineUom ? "uom_id" : "product_uom_id"]: { type: "many2one" },
+      };
     } else if (model === "stock.picking" && method === "create") {
       if (state.createForbidden)
         return Response.json({ error: "Forbidden" }, { status: 403 });
       const vals = args.vals_list![0];
       const allowedMoveFields = [
         "product_id",
-        "product_uom",
+        state.onlineUom ? "uom_id" : "product_uom",
         "product_uom_qty",
         "location_id",
         "location_dest_id",
@@ -225,7 +252,7 @@ export function fakeOdoo() {
           quantity: 0,
           picked: false,
           product_id: [c[2].product_id, "Item"],
-          product_uom: [c[2].product_uom, "Units"],
+          product_uom: [c[2].uom_id ?? c[2].product_uom, "Units"],
           location_id: [c[2].location_id, "Stock"],
           location_dest_id: [c[2].location_dest_id, "Customers"],
           company_id: [c[2].company_id, "Company"],
@@ -268,14 +295,18 @@ export function fakeOdoo() {
         m.move_line_ids = [100 + i];
       });
     } else if (model === "stock.move" && method === "read")
-      result = state.pickings[0].moves;
+      result = state.pickings[0].moves.map((m) =>
+        state.onlineUom
+          ? { ...m, product_uom: undefined, uom_id: m.product_uom }
+          : m,
+      );
     else if (model === "stock.move.line" && method === "read")
       result = state.pickings[0].moves.flatMap((m) =>
         m.move_line_ids.map((id) => ({
           id,
           move_id: [m.id, "Move"],
           product_id: m.product_id,
-          product_uom_id: m.product_uom,
+          [state.onlineUom ? "uom_id" : "product_uom_id"]: m.product_uom,
           quantity: m.quantity,
           company_id: m.company_id,
           location_id: [state.lineSource || m.location_id[0], "Stock"],

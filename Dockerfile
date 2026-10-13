@@ -13,6 +13,6 @@ RUN npm ci && npm cache clean --force
 
 COPY . .
 
-RUN npm run build && npm prune --omit=dev
+RUN npm exec prisma -- generate && npm run build && npm prune --omit=dev
 
 CMD ["npm", "run", "docker-start"]

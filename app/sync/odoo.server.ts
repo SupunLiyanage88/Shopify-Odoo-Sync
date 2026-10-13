@@ -19,7 +19,7 @@ export type Product = {
   active: boolean;
   company_id: Relation;
   is_storable: boolean;
-  tracking: string;
+  tracking: string | false;
   uom_id: Relation;
   is_kits?: boolean;
   free_qty: number;
@@ -245,11 +245,24 @@ export async function resolveProducts(
     throw new SyncError(
       "Missing SKU. Update Shopify to match an Odoo Internal Reference.",
     );
-  const metadata = await odooCall<Record<string, unknown>>(
-    "product.product",
-    "fields_get",
-    { allfields: ["is_kits"], attributes: ["type"] },
-  );
+  const metadata = await odooCall<
+    Record<
+      string,
+      { type: string; required?: boolean; selection?: [string, string][] }
+    >
+  >("product.product", "fields_get", {
+    allfields: ["is_kits", "tracking"],
+    attributes: ["type", "required", "selection"],
+  });
+  // Odoo Online may use an empty optional selection for quantity-only tracking.
+  const emptyQuantityTracking =
+    metadata.tracking?.type === "selection" &&
+    metadata.tracking.required === false &&
+    metadata.tracking.selection?.length === 2 &&
+    metadata.tracking.selection.every(
+      ([value]) => value === "lot" || value === "serial",
+    ) &&
+    new Set(metadata.tracking.selection.map(([value]) => value)).size === 2;
   const fields = [
     "name",
     "default_code",
@@ -300,7 +313,8 @@ export async function resolveProducts(
     const p = matches[0];
     if (
       !p.is_storable ||
-      p.tracking !== "none" ||
+      (p.tracking !== "none" &&
+        !(p.tracking === false && emptyQuantityTracking)) ||
       p.is_kits ||
       units[String(relationId(p.uom_id))] !== "uom.product_uom_unit"
     )
@@ -386,6 +400,28 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
         data: { resolved: resolved as unknown as Prisma.InputJsonValue },
       });
     }
+    const [moveMetadata, lineMetadata] = await Promise.all([
+      odooCall<Record<string, { type: string }>>("stock.move", "fields_get", {
+        allfields: ["product_uom", "uom_id"],
+        attributes: ["type"],
+      }),
+      odooCall<Record<string, { type: string }>>(
+        "stock.move.line",
+        "fields_get",
+        { allfields: ["product_uom_id", "uom_id"], attributes: ["type"] },
+      ),
+    ]);
+    const moveUnit =
+      moveMetadata.uom_id?.type === "many2one" ? "uom_id" : "product_uom";
+    const lineUnit =
+      lineMetadata.uom_id?.type === "many2one" ? "uom_id" : "product_uom_id";
+    if (
+      moveMetadata[moveUnit]?.type !== "many2one" ||
+      lineMetadata[lineUnit]?.type !== "many2one"
+    )
+      throw new SyncError(
+        "Odoo delivery unit fields are unsupported. Review the inventory configuration.",
+      );
     const fields = [
       "name",
       "origin",
@@ -454,7 +490,7 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
               0,
               {
                 product_id: l.productId,
-                product_uom: l.uomId,
+                [moveUnit]: l.uomId,
                 product_uom_qty: l.quantity,
                 location_id: mapping.sourceId,
                 location_dest_id: mapping.destinationId,
@@ -539,11 +575,14 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
         true,
       );
     const readMoves = () =>
-      odooCall<Move[]>("stock.move", "read", {
+      odooCall<
+        (Omit<Move, "product_uom"> &
+          Partial<Record<"product_uom" | "uom_id", Relation>>)[]
+      >("stock.move", "read", {
         ids: picking.move_ids,
         fields: [
           "product_id",
-          "product_uom",
+          moveUnit,
           "product_uom_qty",
           "quantity",
           "state",
@@ -554,7 +593,12 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
           "move_line_ids",
         ],
         context,
-      });
+      }).then((moves) =>
+        moves.map((move) => ({
+          ...move,
+          product_uom: move[moveUnit] || false,
+        })),
+      );
     const validateMoves = async (moves: Move[], done = false) => {
       if (
         moves.length !== resolved!.length ||
@@ -582,19 +626,27 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
         );
       const lineIds = moves.flatMap((m) => m.move_line_ids);
       const lines = lineIds.length
-        ? await odooCall<MoveLine[]>("stock.move.line", "read", {
+        ? await odooCall<
+            (Omit<MoveLine, "product_uom_id"> &
+              Partial<Record<"product_uom_id" | "uom_id", Relation>>)[]
+          >("stock.move.line", "read", {
             ids: lineIds,
             fields: [
               "move_id",
               "product_id",
-              "product_uom_id",
+              lineUnit,
               "quantity",
               "company_id",
               "location_id",
               "location_dest_id",
             ],
             context,
-          })
+          }).then((lines) =>
+            lines.map((line) => ({
+              ...line,
+              product_uom_id: line[lineUnit] || false,
+            })),
+          )
         : [];
       if (
         lines.length !== lineIds.length ||
