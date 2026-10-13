@@ -1,0 +1,95 @@
+import db from "../db.server";
+import { assertShop, publicError, SyncError, workerOwner } from "./jobs.server";
+import { processOdooDelivery } from "./odoo.server";
+import { publishInventory, reconcileOrders } from "./shopify.server";
+let running = false;
+
+export async function runSyncCycle(now: Date): Promise<void> {
+  if (running) return;
+  running = true;
+  let renewal: ReturnType<typeof setInterval> | undefined;
+  try {
+    await db.workerLease.upsert({
+      where: { id: "sync" },
+      create: { id: "sync", owner: "", expiresAt: new Date(0) },
+      update: {},
+    });
+    const acquired = await db.workerLease.updateMany({
+      where: {
+        id: "sync",
+        OR: [{ owner: workerOwner }, { expiresAt: { lte: now } }],
+      },
+      data: { owner: workerOwner, expiresAt: new Date(Date.now() + 90000) },
+    });
+    if (!acquired.count) return;
+    renewal = setInterval(() => {
+      void db.workerLease
+        .updateMany({
+          where: {
+            id: "sync",
+            owner: workerOwner,
+            expiresAt: { gt: new Date() },
+          },
+          data: { expiresAt: new Date(Date.now() + 90000) },
+        })
+        .catch(() => {});
+    }, 15000);
+    renewal.unref();
+    const shops = await db.syncSettings.findMany({
+      where: { installed: true, enabled: true },
+    });
+    for (const settings of shops) {
+      assertShop(settings.shop);
+      try {
+        await db.syncSettings.update({
+          where: { shop: settings.shop },
+          data: { heartbeat: new Date() },
+        });
+        await reconcileOrders(settings.shop);
+        const jobs = await db.syncJob.findMany({
+          where: {
+            shop: settings.shop,
+            status: { in: ["queued", "retry", "processing"] },
+            nextAttempt: { lte: now },
+          },
+          orderBy: { createdAt: "asc" },
+        });
+        for (const job of jobs) await processOdooDelivery(job.id);
+        await publishInventory(settings.shop);
+      } catch (error) {
+        await db.syncSettings.update({
+          where: { shop: settings.shop },
+          data: { error: publicError(error) },
+        });
+      }
+    }
+  } finally {
+    if (renewal) clearInterval(renewal);
+    await db.workerLease.updateMany({
+      where: { id: "sync", owner: workerOwner },
+      data: { expiresAt: new Date(0) },
+    });
+    running = false;
+  }
+}
+export async function startSyncWorker(): Promise<() => Promise<void>> {
+  if (!process.env.ALLOWED_SHOP)
+    throw new SyncError("Set ALLOWED_SHOP before starting the worker.");
+  let stopped = false;
+  const tick = async () => {
+    if (!stopped)
+      await runSyncCycle(new Date()).catch((error) =>
+        console.error(publicError(error)),
+      );
+  };
+  await tick();
+  const timer = setInterval(() => {
+    void tick();
+  }, 60000);
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    while (running) await new Promise((resolve) => setTimeout(resolve, 100));
+    await db.$disconnect();
+  };
+}

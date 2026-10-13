@@ -1,0 +1,728 @@
+import { randomUUID } from "node:crypto";
+import db from "../db.server";
+import {
+  assertShop,
+  assertWritable,
+  enqueuePaidOrder,
+  numericId,
+  parseMapping,
+  publicError,
+  recordReview,
+  SyncError,
+  type PaidOrder,
+} from "./jobs.server";
+import {
+  processOdooDelivery,
+  readSellableStock,
+  resolveProducts,
+} from "./odoo.server";
+
+type Page<T> = {
+  nodes: T[];
+  pageInfo: { hasNextPage: boolean; endCursor?: string | null };
+};
+type Line = {
+  id: string;
+  sku: string | null;
+  quantity: number;
+  currentQuantity: number;
+  unfulfilledQuantity: number;
+  variant: {
+    id: string;
+    sku: string | null;
+    inventoryItem: { tracked: boolean };
+  } | null;
+};
+type Order = {
+  id: string;
+  updatedAt: string;
+  cancelledAt: string | null;
+  displayFinancialStatus: string;
+  refunds: { id: string }[];
+  transactions: { status: string; kind: string; processedAt: string | null }[];
+  lineItems: Page<Line>;
+  fulfillmentOrders?: Page<{
+    id: string;
+    status: string;
+    assignedLocation: { location: { id: string } | null };
+    lineItems: Page<{ lineItem: { id: string }; remainingQuantity: number }>;
+  }>;
+};
+type InventoryVariant = {
+  id: string;
+  sku: string | null;
+  inventoryItem: {
+    id: string;
+    tracked: boolean;
+    inventoryLevel: { quantities: { name: string; quantity: number }[] } | null;
+  };
+};
+export type InventorySnapshot = {
+  variants: InventoryVariant[];
+  orders: Order[];
+};
+const orderFields = `id updatedAt cancelledAt displayFinancialStatus refunds { id }
+  transactions(first:250) { status kind processedAt }`;
+type OrderHeader = Pick<Order, "id" | "updatedAt">;
+type Allocation = NonNullable<Order["fulfillmentOrders"]>["nodes"][number];
+
+async function graphql<T>(
+  shop: string,
+  query: string,
+  variables: Record<string, unknown> = {},
+): Promise<T> {
+  assertShop(shop);
+  try {
+    const { unauthenticated } = await import("../shopify.server");
+    const { admin } = await unauthenticated.admin(shop);
+    const response = await admin.graphql(query, { variables });
+    const result = (await response.json()) as { data?: T; errors?: unknown[] };
+    if (!response.ok || result.errors?.length || !result.data)
+      throw new SyncError(
+        "Shopify API read/write failed. Check scopes, connectivity and API limits.",
+        true,
+      );
+    return result.data;
+  } catch (error) {
+    if (error instanceof SyncError) throw error;
+    throw new SyncError(
+      "Shopify API connection failed; retry or review uncertain inventory writes.",
+      true,
+    );
+  }
+}
+async function pages<T>(
+  shop: string,
+  query: string,
+  key: string,
+  variables: Record<string, unknown>,
+  parent?: "order" | "fulfillmentOrder",
+): Promise<T[]> {
+  const result: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const data = await graphql<Record<string, unknown>>(shop, query, {
+      ...variables,
+      cursor,
+    });
+    const root = parent
+      ? (data[parent] as Record<string, unknown> | null)
+      : data;
+    const page = root?.[key] as Page<T> | undefined;
+    if (!page || !Array.isArray(page.nodes))
+      throw new SyncError("Incomplete Shopify response. Publication paused.");
+    result.push(...page.nodes);
+    const next: string | null | undefined = page.pageInfo.hasNextPage
+      ? page.pageInfo.endCursor
+      : null;
+    if (page.pageInfo.hasNextPage && (!next || next === cursor))
+      throw new SyncError("Incomplete Shopify pagination. Publication paused.");
+    cursor = next || null;
+  } while (cursor);
+  return result;
+}
+async function hydrateOrder(shop: string, header: OrderHeader): Promise<Order> {
+  const nodes = await pages<Line>(
+    shop,
+    `query OrderLines($id:ID!,$cursor:String){order(id:$id){lineItems(first:100,after:$cursor){nodes{id sku quantity currentQuantity unfulfilledQuantity variant{id sku inventoryItem{tracked}}}pageInfo{hasNextPage endCursor}}}}`,
+    "lineItems",
+    { id: header.id },
+    "order",
+  );
+  const data = await graphql<{
+    order: Omit<Order, "lineItems" | "fulfillmentOrders"> | null;
+  }>(shop, `query OrderDetails($id:ID!){order(id:$id){${orderFields}}}`, {
+    id: header.id,
+  });
+  if (!data.order || data.order.updatedAt !== header.updatedAt)
+    throw new SyncError(
+      "Shopify order changed during pagination. Retry reconciliation.",
+      true,
+    );
+  return {
+    ...data.order,
+    lineItems: { nodes, pageInfo: { hasNextPage: false } },
+  };
+}
+async function hydrateAllocations(
+  shop: string,
+  orderId: string,
+): Promise<Page<Allocation>> {
+  const headers = await pages<Omit<Allocation, "lineItems">>(
+    shop,
+    `query OrderAllocations($id:ID!,$cursor:String){order(id:$id){fulfillmentOrders(first:50,after:$cursor){nodes{id status assignedLocation{location{id}}}pageInfo{hasNextPage endCursor}}}}`,
+    "fulfillmentOrders",
+    { id: orderId },
+    "order",
+  );
+  const nodes: Allocation[] = [];
+  for (const header of headers) {
+    if (["CLOSED", "CANCELLED"].includes(header.status)) continue;
+    const lines = await pages<{
+      lineItem: { id: string };
+      remainingQuantity: number;
+    }>(
+      shop,
+      `query AllocationLines($id:ID!,$cursor:String){fulfillmentOrder(id:$id){lineItems(first:100,after:$cursor){nodes{lineItem{id}remainingQuantity}pageInfo{hasNextPage endCursor}}}}`,
+      "lineItems",
+      { id: header.id },
+      "fulfillmentOrder",
+    );
+    nodes.push({
+      ...header,
+      lineItems: { nodes: lines, pageInfo: { hasNextPage: false } },
+    });
+  }
+  return { nodes, pageInfo: { hasNextPage: false } };
+}
+function paidTime(order: Order): Date | null {
+  if (order.transactions.length >= 250)
+    throw new SyncError(
+      "Order has too many transactions to verify automatically.",
+    );
+  const times = order.transactions
+    .filter(
+      (t) =>
+        t.status === "SUCCESS" &&
+        ["SALE", "CAPTURE"].includes(t.kind) &&
+        t.processedAt,
+    )
+    .map((t) => new Date(t.processedAt!).getTime());
+  return times.length ? new Date(Math.max(...times)) : null;
+}
+function lines(order: Order): PaidOrder["lines"] {
+  if (order.lineItems.pageInfo.hasNextPage)
+    throw new SyncError(
+      "Shopify order lines are incomplete; retry reconciliation.",
+    );
+  return order.lineItems.nodes
+    .filter((l) => l.quantity > 0)
+    .map((l) => ({
+      variantId: l.variant?.id || "",
+      sku: l.variant?.sku || l.sku,
+      quantity: l.quantity,
+      inventoryTracked: l.variant?.inventoryItem.tracked !== false,
+    }));
+}
+async function reviewOrder(shop: string, order: Order): Promise<boolean> {
+  const existing = await db.syncJob.findUnique({
+    where: { shop_orderId: { shop, orderId: numericId(order.id) } },
+  });
+  const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
+  const time = paidTime(order);
+  if (
+    !existing &&
+    (!time || !settings.activatedAt || time < settings.activatedAt)
+  )
+    return false;
+  const affected = lines(order);
+  if (order.cancelledAt)
+    await recordReview(
+      shop,
+      `cancel:${numericId(order.id)}`,
+      numericId(order.id),
+      affected,
+      "Correct cancelled order stock manually in Odoo and confirm review.",
+    );
+  for (const refund of order.refunds)
+    await recordReview(
+      shop,
+      `refund:${numericId(refund.id)}`,
+      numericId(order.id),
+      affected,
+      "Correct refunded order stock manually in Odoo and confirm review.",
+    );
+  return Boolean(order.cancelledAt || order.refunds.length);
+}
+
+export async function reconcileOrders(shop: string): Promise<void> {
+  assertShop(shop);
+  const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
+  if (!settings.installed || !settings.enabled || !settings.activatedAt) return;
+  const start = settings.checkpoint || settings.activatedAt;
+  if (start.getTime() < Date.now() - 59 * 86400000)
+    throw new SyncError(
+      "Order recovery exceeds the Shopify read window. Manual reconciliation required.",
+    );
+  const scanStarted = new Date();
+  const headers = await pages<OrderHeader>(
+    shop,
+    `query ReconcileOrders($cursor:String,$query:String!){orders(first:50,after:$cursor,query:$query,sortKey:UPDATED_AT){nodes{id updatedAt}pageInfo{hasNextPage endCursor}}}`,
+    "orders",
+    {
+      query: `updated_at:>='${new Date(start.getTime() - 120000).toISOString()}'`,
+    },
+  );
+  for (const header of headers) {
+    const order = await hydrateOrder(shop, header);
+    if (await reviewOrder(shop, order)) continue;
+    if (order.displayFinancialStatus !== "PAID") continue;
+    const time = paidTime(order);
+    if (!time)
+      throw new SyncError("Cannot verify a paid order payment timestamp.");
+    if (order.lineItems.nodes.some((l) => l.currentQuantity !== l.quantity)) {
+      if (time >= settings.activatedAt)
+        await recordReview(
+          shop,
+          `changed:${order.id}`,
+          numericId(order.id),
+          lines(order),
+          "Order quantities changed after payment. Review original paid quantities manually.",
+        );
+      continue;
+    }
+    await enqueuePaidOrder(shop, `reconcile:${order.id}`, {
+      orderId: order.id,
+      paidAt: time,
+      lines: lines(order),
+    });
+  }
+  await db.syncSettings.update({
+    where: { shop },
+    data: { checkpoint: scanStarted },
+  });
+}
+
+export async function loadInventorySnapshot(
+  shop: string,
+): Promise<InventorySnapshot> {
+  const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
+  const mapping = parseMapping(settings.mapping);
+  const variants = await pages<InventoryVariant>(
+    shop,
+    `query InventorySnapshot($cursor:String,$location:ID!){productVariants(first:100,after:$cursor){nodes{id sku inventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available","committed","reserved"]){name quantity}}}}pageInfo{hasNextPage endCursor}}}`,
+    "productVariants",
+    { location: mapping.locationId },
+  );
+  const headers = await pages<OrderHeader>(
+    shop,
+    `query OutstandingOrders($cursor:String){orders(first:50,after:$cursor,query:"status:open"){nodes{id updatedAt}pageInfo{hasNextPage endCursor}}}`,
+    "orders",
+    {},
+  );
+  const orders: Order[] = [];
+  for (const header of headers) {
+    const order = await hydrateOrder(shop, header);
+    order.fulfillmentOrders = await hydrateAllocations(shop, order.id);
+    orders.push(order);
+  }
+  return {
+    variants: variants.filter(
+      (v) => v.inventoryItem.tracked && v.inventoryItem.inventoryLevel,
+    ),
+    orders,
+  };
+}
+export async function loadLocations(
+  shop: string,
+): Promise<{ id: string; name: string; isActive: boolean }[]> {
+  return (
+    await pages<{ id: string; name: string; isActive: boolean }>(
+      shop,
+      `query Locations($cursor:String){locations(first:100,after:$cursor){nodes{id name isActive}pageInfo{hasNextPage endCursor}}}`,
+      "locations",
+      {},
+    )
+  ).filter((l) => l.isActive);
+}
+export async function readCurrentSkus(
+  shop: string,
+  ids: string[],
+): Promise<Map<string, string | null>> {
+  if (ids.some((id) => !/^gid:\/\/shopify\/ProductVariant\/\d+$/.test(id)))
+    throw new SyncError(
+      "A line has no Shopify variant ID. Correct the order manually.",
+    );
+  const skus = new Map<string, string | null>();
+  for (let start = 0; start < ids.length; start += 250) {
+    const data = await graphql<{
+      nodes: ({ id: string; sku: string | null } | null)[];
+    }>(
+      shop,
+      `
+        query CurrentSkus($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on ProductVariant {
+              id
+              sku
+            }
+          }
+        }
+      `,
+      { ids: ids.slice(start, start + 250) },
+    );
+    for (const node of data.nodes) if (node) skus.set(node.id, node.sku);
+  }
+  if (ids.some((id) => !skus.has(id)))
+    throw new SyncError(
+      "A Shopify variant no longer exists. Manual review required.",
+    );
+  return skus;
+}
+function quantity(variant: InventoryVariant, name: string): number {
+  const value = variant.inventoryItem.inventoryLevel?.quantities.find(
+    (q) => q.name === name,
+  )?.quantity;
+  if (value === undefined || !Number.isSafeInteger(value))
+    throw new SyncError("Shopify inventory quantities are incomplete.");
+  return value;
+}
+function commitmentFingerprint(snapshot: InventorySnapshot): string {
+  return JSON.stringify({
+    inventory: snapshot.variants.map((v) => [
+      v.id,
+      v.sku,
+      quantity(v, "available"),
+      quantity(v, "committed"),
+      quantity(v, "reserved"),
+    ]),
+    orders: snapshot.orders.map((o) => [
+      o.id,
+      o.updatedAt,
+      o.displayFinancialStatus,
+      o.cancelledAt,
+      o.refunds,
+      o.lineItems,
+      o.fulfillmentOrders,
+    ]),
+  });
+}
+
+export async function inventoryPreview(
+  shop: string,
+): Promise<
+  {
+    variantId: string;
+    sku: string;
+    shopify: number;
+    odoo: number | null;
+    error: string | null;
+  }[]
+> {
+  const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
+  const mapping = parseMapping(settings.mapping);
+  const snapshot = await loadInventorySnapshot(shop);
+  const rows: Awaited<ReturnType<typeof inventoryPreview>> = [];
+  const duplicates = new Set(
+    snapshot.variants
+      .filter((v, i, all) => all.findIndex((x) => x.sku === v.sku) !== i)
+      .map((v) => v.sku),
+  );
+  for (const variant of snapshot.variants) {
+    const base = {
+      variantId: variant.id,
+      sku: variant.sku || "(missing SKU)",
+      shopify: quantity(variant, "available"),
+    };
+    try {
+      if (!variant.sku || duplicates.has(variant.sku))
+        throw new SyncError(
+          "Missing or duplicate Shopify SKU. Correct the match before syncing this product.",
+        );
+      const product = (await resolveProducts([variant.sku], mapping)).get(
+        variant.sku,
+      )!;
+      const stock = await readSellableStock([product.id], settings);
+      rows.push({ ...base, odoo: stock.get(product.id)!, error: null });
+    } catch (error) {
+      rows.push({ ...base, odoo: null, error: publicError(error) });
+    }
+  }
+  return rows;
+}
+
+export async function publishInventory(shop: string): Promise<void> {
+  try {
+    const settings = await db.syncSettings.findUniqueOrThrow({
+      where: { shop },
+    });
+    if (!settings.installed || !settings.enabled || !settings.publishing)
+      return;
+    if (process.env.LIVE_TEST_CONFIRMED !== "true")
+      throw new SyncError(
+        "Inventory publishing requires the approved live test acknowledgement.",
+      );
+    await assertWritable(shop);
+    const mapping = parseMapping(settings.mapping);
+    const before = await loadInventorySnapshot(shop);
+    await reconcileOrders(shop);
+    const due = await db.syncJob.findMany({
+      where: {
+        shop,
+        status: { in: ["queued", "retry", "processing"] },
+        nextAttempt: { lte: new Date() },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    for (const job of due) await processOdooDelivery(job.id);
+    const jobs = await db.syncJob.findMany({ where: { shop } });
+    const holds = await db.productReview.findMany({
+      where: { shop, clearedAt: null },
+    });
+    if (holds.some((h) => !h.sku))
+      throw new SyncError(
+        "Unmatched refund/cancellation requires manual review before publishing.",
+      );
+    const snapshot = await loadInventorySnapshot(shop);
+    if (commitmentFingerprint(before) !== commitmentFingerprint(snapshot))
+      throw new SyncError(
+        "Shopify commitments changed during reconciliation. Retry next cycle.",
+      );
+    const duplicateSkus = new Set(
+      snapshot.variants
+        .filter((v, i, all) => all.findIndex((x) => x.sku === v.sku) !== i)
+        .map((v) => v.sku),
+    );
+    const commitments = new Map<
+      string,
+      { total: number; unaccounted: number }
+    >();
+    for (const order of snapshot.orders) {
+      lines(order);
+      if (
+        order.fulfillmentOrders?.pageInfo.hasNextPage ||
+        !order.fulfillmentOrders
+      )
+        throw new SyncError(
+          "Cannot verify every Shopify fulfillment allocation.",
+        );
+      for (const allocation of order.fulfillmentOrders.nodes) {
+        if (allocation.lineItems.pageInfo.hasNextPage)
+          throw new SyncError(
+            "Too many fulfillment lines to verify automatically.",
+          );
+        if (!allocation.assignedLocation.location)
+          throw new SyncError("Unassigned Shopify commitments require review.");
+        if (allocation.assignedLocation.location.id !== mapping.locationId)
+          continue;
+        for (const remaining of allocation.lineItems.nodes) {
+          if (
+            !Number.isSafeInteger(remaining.remainingQuantity) ||
+            remaining.remainingQuantity < 0
+          )
+            throw new SyncError("Invalid Shopify commitment quantity.");
+          if (!remaining.remainingQuantity) continue;
+          const line = order.lineItems.nodes.find(
+            (l) => l.id === remaining.lineItem.id,
+          );
+          if (!line?.variant)
+            throw new SyncError(
+              "A committed Shopify item has no variant match.",
+            );
+          const key = line.variant.id,
+            old = commitments.get(key) || { total: 0, unaccounted: 0 };
+          const paid = order.displayFinancialStatus === "PAID";
+          const done = jobs.some(
+            (j) =>
+              j.orderId === numericId(order.id) &&
+              ["synced", "manual"].includes(j.status),
+          );
+          const time = paidTime(order),
+            historical =
+              paid &&
+              time &&
+              settings.activatedAt &&
+              time < settings.activatedAt;
+          old.total += remaining.remainingQuantity;
+          if (!done && !historical)
+            old.unaccounted += remaining.remainingQuantity;
+          commitments.set(key, old);
+        }
+      }
+    }
+    const last = await loadInventorySnapshot(shop);
+    if (commitmentFingerprint(last) !== commitmentFingerprint(snapshot))
+      throw new SyncError(
+        "Shopify commitments changed before publishing. Retry next cycle.",
+      );
+    let errors = 0;
+    for (const variant of snapshot.variants) {
+      try {
+        if (!variant.sku || duplicateSkus.has(variant.sku))
+          throw new SyncError(
+            "Missing or duplicate Shopify SKU; publication blocked.",
+          );
+        if (holds.some((h) => h.sku === variant.sku))
+          throw new SyncError(
+            `SKU ${variant.sku}: manual Odoo correction awaits review.`,
+          );
+        if (
+          jobs.some(
+            (j) =>
+              !["synced", "manual"].includes(j.status) &&
+              (j.lines as PaidOrder["lines"]).some(
+                (l) => l.sku === variant.sku || !l.sku,
+              ),
+          )
+        )
+          throw new SyncError(
+            `SKU ${variant.sku}: paid-order deduction is incomplete.`,
+          );
+        const commitment = commitments.get(variant.id) || {
+          total: 0,
+          unaccounted: 0,
+        };
+        if (commitment.total !== quantity(variant, "committed"))
+          throw new SyncError(
+            `SKU ${variant.sku}: Shopify commitments cannot be reconciled.`,
+          );
+        const products = await resolveProducts([variant.sku], mapping);
+        const stock = await readSellableStock(
+          [products.get(variant.sku)!.id],
+          settings,
+        );
+        const target = Math.max(
+          0,
+          stock.get(products.get(variant.sku)!.id)! -
+            commitment.unaccounted -
+            quantity(variant, "reserved"),
+        );
+        const expected = quantity(variant, "available");
+        if (target === expected) continue;
+        await assertWritable(shop);
+        const current = await db.syncSettings.findUniqueOrThrow({
+          where: { shop },
+        });
+        if (!current.publishing)
+          throw new SyncError(
+            "Inventory publishing was disabled before this update.",
+          );
+        const fresh = await loadInventorySnapshot(shop);
+        if (commitmentFingerprint(fresh) !== commitmentFingerprint(snapshot))
+          throw new SyncError(
+            "Shopify commitments changed during stock reads. Retry after reconciliation.",
+          );
+        const pending = await db.syncJob.findMany({
+          where: { shop, status: { notIn: ["synced", "manual"] } },
+        });
+        if (
+          pending.some((j) =>
+            (j.lines as PaidOrder["lines"]).some(
+              (l) => l.sku === variant.sku || !l.sku,
+            ),
+          )
+        )
+          throw new SyncError("A new paid-order job is awaiting deduction.");
+        if (
+          await db.productReview.count({
+            where: {
+              shop,
+              clearedAt: null,
+              OR: [{ sku: variant.sku }, { sku: null }],
+            },
+          })
+        )
+          throw new SyncError("New manual-review hold blocks publication.");
+        const id = randomUUID();
+        await db.inventoryPublish.create({
+          data: {
+            id,
+            shop,
+            inventoryItemId: variant.inventoryItem.id,
+            locationId: mapping.locationId,
+            expected,
+            target,
+          },
+        });
+        try {
+          const data = await graphql<{
+            inventorySetQuantities: {
+              userErrors: { code: string; message: string }[];
+            };
+          }>(
+            shop,
+            `
+              mutation inventorySetQuantities(
+                $input: InventorySetQuantitiesInput!
+                $key: String!
+              ) {
+                inventorySetQuantities(input: $input) @idempotent(key: $key) {
+                  userErrors {
+                    code
+                    message
+                  }
+                  inventoryAdjustmentGroup {
+                    changes {
+                      quantityAfterChange
+                    }
+                  }
+                }
+              }
+            `,
+            {
+              key: id,
+              input: {
+                name: "available",
+                reason: "correction",
+                referenceDocumentUri: `odoo-sync://inventory/${id}`,
+                quantities: [
+                  {
+                    inventoryItemId: variant.inventoryItem.id,
+                    locationId: mapping.locationId,
+                    quantity: target,
+                    changeFromQuantity: expected,
+                  },
+                ],
+              },
+            },
+          );
+          const failed = data.inventorySetQuantities.userErrors.length > 0;
+          await db.inventoryPublish.update({
+            where: { id },
+            data: {
+              status: failed ? "conflict" : "synced",
+              error: failed
+                ? "Shopify rejected the inventory update. Reconcile before retrying."
+                : null,
+            },
+          });
+          if (!failed)
+            variant.inventoryItem.inventoryLevel!.quantities.find(
+              (q) => q.name === "available",
+            )!.quantity = target;
+          if (failed) errors++;
+        } catch (error) {
+          await db.inventoryPublish.update({
+            where: { id },
+            data: { status: "uncertain", error: publicError(error) },
+          });
+          await recordReview(
+            shop,
+            `publish:${id}`,
+            "inventory",
+            [{ sku: variant.sku }],
+            "Inventory-write response was lost. Verify Shopify and Odoo stock, then confirm review.",
+          );
+          errors++;
+        }
+      } catch (error) {
+        errors++;
+        await db.inventoryPublish.create({
+          data: {
+            id: randomUUID(),
+            shop,
+            inventoryItemId: variant.inventoryItem.id,
+            locationId: mapping.locationId,
+            expected: quantity(variant, "available"),
+            target: quantity(variant, "available"),
+            status: "blocked",
+            error: publicError(error),
+          },
+        });
+      }
+    }
+    await db.syncSettings.update({
+      where: { shop },
+      data: {
+        error: errors
+          ? "Some products are blocked. Review the inventory update log."
+          : null,
+      },
+    });
+  } catch (error) {
+    await db.syncSettings.update({
+      where: { shop },
+      data: { error: publicError(error) },
+    });
+  }
+}
