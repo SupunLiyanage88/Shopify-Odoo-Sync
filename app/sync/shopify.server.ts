@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import db from "../db.server";
 import {
+  assertExecutionTime,
+  ExecutionDeadlineError,
+} from "./execution.server";
+import {
   assertShop,
   assertWritable,
   enqueuePaidOrder,
@@ -71,10 +75,12 @@ async function graphql<T>(
   query: string,
   variables: Record<string, unknown> = {},
 ): Promise<T> {
+  assertExecutionTime();
   assertShop(shop);
   try {
     const { unauthenticated } = await import("../shopify.server");
     const { admin } = await unauthenticated.admin(shop);
+    assertExecutionTime();
     const response = await admin.graphql(query, { variables });
     const result = (await response.json()) as { data?: T; errors?: unknown[] };
     if (!response.ok || result.errors?.length || !result.data)
@@ -388,9 +394,7 @@ function commitmentFingerprint(snapshot: InventorySnapshot): string {
   });
 }
 
-export async function inventoryPreview(
-  shop: string,
-): Promise<
+export async function inventoryPreview(shop: string): Promise<
   {
     variantId: string;
     sku: string;
@@ -454,7 +458,10 @@ export async function publishInventory(shop: string): Promise<void> {
       },
       orderBy: { createdAt: "asc" },
     });
-    for (const job of due) await processOdooDelivery(job.id);
+    for (const job of due) {
+      assertExecutionTime();
+      await processOdooDelivery(job.id);
+    }
     const jobs = await db.syncJob.findMany({ where: { shop } });
     const holds = await db.productReview.findMany({
       where: { shop, clearedAt: null },
@@ -537,6 +544,7 @@ export async function publishInventory(shop: string): Promise<void> {
       );
     let errors = 0;
     for (const variant of snapshot.variants) {
+      assertExecutionTime();
       try {
         if (!variant.sku || duplicateSkus.has(variant.sku))
           throw new SyncError(
@@ -682,6 +690,13 @@ export async function publishInventory(shop: string): Promise<void> {
             )!.quantity = target;
           if (failed) errors++;
         } catch (error) {
+          if (error instanceof SyncError && error.rejected) {
+            await db.inventoryPublish.update({
+              where: { id },
+              data: { status: "not_sent", error: publicError(error) },
+            });
+            throw error;
+          }
           await db.inventoryPublish.update({
             where: { id },
             data: { status: "uncertain", error: publicError(error) },
@@ -696,6 +711,7 @@ export async function publishInventory(shop: string): Promise<void> {
           errors++;
         }
       } catch (error) {
+        if (error instanceof ExecutionDeadlineError) throw error;
         errors++;
         await db.inventoryPublish.create({
           data: {
@@ -720,6 +736,7 @@ export async function publishInventory(shop: string): Promise<void> {
       },
     });
   } catch (error) {
+    if (error instanceof ExecutionDeadlineError) throw error;
     await db.syncSettings.update({
       where: { shop },
       data: { error: publicError(error) },

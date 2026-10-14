@@ -1,10 +1,12 @@
 import db from "../db.server";
+import { assertExecutionTime } from "./execution.server";
 import { assertShop, publicError, SyncError, workerOwner } from "./jobs.server";
 import { processOdooDelivery } from "./odoo.server";
 import { publishInventory, reconcileOrders } from "./shopify.server";
 let running = false;
 
 export async function runSyncCycle(now: Date): Promise<void> {
+  if (process.env.VERCEL && process.env.VERCEL_ENV !== "production") return;
   if (running) return;
   running = true;
   let renewal: ReturnType<typeof setInterval> | undefined;
@@ -54,7 +56,11 @@ export async function runSyncCycle(now: Date): Promise<void> {
           },
           orderBy: { createdAt: "asc" },
         });
-        for (const job of jobs) await processOdooDelivery(job.id);
+        for (const job of jobs) {
+          assertExecutionTime();
+          await processOdooDelivery(job.id);
+        }
+        assertExecutionTime();
         await publishInventory(settings.shop);
       } catch (error) {
         await db.syncSettings.update({
@@ -65,11 +71,14 @@ export async function runSyncCycle(now: Date): Promise<void> {
     }
   } finally {
     if (renewal) clearInterval(renewal);
-    await db.workerLease.updateMany({
-      where: { id: "sync", owner: workerOwner },
-      data: { expiresAt: new Date(0) },
-    });
-    running = false;
+    try {
+      await db.workerLease.updateMany({
+        where: { id: "sync", owner: workerOwner },
+        data: { expiresAt: new Date(0) },
+      });
+    } finally {
+      running = false;
+    }
   }
 }
 export async function startSyncWorker(): Promise<() => Promise<void>> {

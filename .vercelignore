@@ -1,0 +1,11 @@
+node_modules
+build
+.cache
+.tmp
+.superpowers
+.git
+.env
+.env.*
+!.env.vercel.example
+**/*.sqlite*
+**/*.db*

@@ -45,3 +45,22 @@ test("another worker lease prevents mutations", async () => {
   await runSyncCycle(new Date());
   expect(state.creates).toBe(0);
 });
+
+test("lease-release database failure cannot permanently freeze the next invocation", async () => {
+  fakeShopify();
+  const { state } = fakeOdoo();
+  await activate();
+  if (!process.env.DATABASE_URL?.endsWith("/.tmp/test.sqlite"))
+    throw new Error("Disposable test database required.");
+  await db.$executeRawUnsafe('DROP TABLE "WorkerLease"');
+  try {
+    await expect(runSyncCycle(new Date())).rejects.toThrow();
+  } finally {
+    await db.$executeRawUnsafe(
+      'CREATE TABLE "WorkerLease" ("id" TEXT NOT NULL PRIMARY KEY, "owner" TEXT NOT NULL, "expiresAt" DATETIME NOT NULL)',
+    );
+  }
+  await runSyncCycle(new Date());
+  expect(state.creates).toBe(1);
+  expect(state.stock).toBe(8);
+});
