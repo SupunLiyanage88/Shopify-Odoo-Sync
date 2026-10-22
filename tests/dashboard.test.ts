@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
       publishing: false,
       checkedAt: "2026-10-22T00:00:00Z",
       previewAt: undefined as string | undefined,
-      heartbeat: undefined,
+      heartbeat: undefined as string | undefined,
       error: null,
       mapping: { warehouseId: 1, locationId: "location-1" },
     },
@@ -43,6 +43,7 @@ vi.mock("react-router", async (importOriginal) => ({
 beforeEach(() => {
   state.pending = false;
   state.data.settings.previewAt = undefined;
+  state.data.settings.heartbeat = undefined;
 });
 
 test("activation remains unavailable until stock has been previewed", () => {
@@ -72,4 +73,28 @@ test("idle Shopify buttons omit false boolean attributes so web components stay 
   const html = renderToStaticMarkup(createElement(Dashboard));
   expect(html).not.toContain('loading="false"');
   expect(html).not.toContain('disabled="false"');
+});
+
+test("heartbeat renders identically when server and browser use different locale and time zone defaults", () => {
+  state.data.settings.heartbeat = "2026-10-13T23:18:50Z";
+  const format = Date.prototype.toLocaleString;
+  let defaultLocale = "en-GB";
+  let defaultTimeZone = "UTC";
+  vi.spyOn(Date.prototype, "toLocaleString").mockImplementation(function (
+    this: Date,
+    locales,
+    options,
+  ) {
+    return format.call(
+      this,
+      locales ?? defaultLocale,
+      options ?? { timeZone: defaultTimeZone },
+    );
+  });
+  const serverHtml = renderToStaticMarkup(createElement(Dashboard));
+  defaultLocale = "en-US";
+  defaultTimeZone = "America/New_York";
+  const browserHtml = renderToStaticMarkup(createElement(Dashboard));
+  expect(browserHtml).toBe(serverHtml);
+  expect(serverHtml).toContain("14/10/2026, 04:48:50");
 });

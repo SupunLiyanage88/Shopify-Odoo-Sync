@@ -186,11 +186,13 @@ export default function Index() {
               </dd>
             </div>
             <div>
-              <dt>Worker · Last heartbeat</dt>
+              <dt>Worker · Last heartbeat (Sri Lanka time)</dt>
               <dd className={styles.heartbeat}>
                 {data.settings.heartbeat ? (
                   <time dateTime={data.settings.heartbeat}>
-                    {new Date(data.settings.heartbeat).toLocaleString()}
+                    {new Date(data.settings.heartbeat).toLocaleString("en-GB", {
+                      timeZone: "Asia/Colombo",
+                    })}
                   </time>
                 ) : (
                   "Not started yet"
