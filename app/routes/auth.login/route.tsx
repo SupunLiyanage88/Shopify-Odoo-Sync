@@ -1,9 +1,14 @@
-import { useState } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { Form, useActionData, useLoaderData } from "react-router";
+import {
+  Form,
+  useActionData,
+  useLoaderData,
+  useNavigation,
+} from "react-router";
 
 import { login } from "../../shopify.server";
 import { loginErrorMessage } from "./error.server";
+import styles from "../_index/styles.module.css";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const errors = loginErrorMessage(await login(request));
@@ -22,28 +27,55 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 export default function Auth() {
   const loaderData = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
-  const [shop, setShop] = useState("");
+  const navigation = useNavigation();
+  const busy = navigation.state !== "idle";
   const { errors } = actionData || loaderData;
 
   return (
-    <>
-      <script src="https://cdn.shopify.com/shopifycloud/polaris.js" />
-      <s-page>
-        <Form method="post">
-        <s-section heading="Log in">
-          <s-text-field
-            name="shop"
-            label="Shop domain"
-            details="example.myshopify.com"
-            value={shop}
-            onChange={(e) => setShop(e.currentTarget.value)}
-            autocomplete="on"
-            error={errors.shop}
-          ></s-text-field>
-          <s-button type="submit">Log in</s-button>
-        </s-section>
-        </Form>
-      </s-page>
-    </>
+    <main className={styles.index}>
+      <div className={styles.content}>
+        <p className={styles.eyebrow}>Inventory connector</p>
+        <h1 className={styles.heading}>Connect your Shopify store</h1>
+        <p className={styles.text}>
+          Sign in to manage your Shopify and Odoo inventory sync.
+        </p>
+        <div className={styles.card}>
+          <Form method="post" className={styles.form}>
+            <label className={styles.label} htmlFor="shop">
+              <span>Shop domain</span>
+              <input
+                className={styles.input}
+                id="shop"
+                name="shop"
+                type="text"
+                required
+                placeholder="your-store.myshopify.com"
+                autoComplete="url"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={Boolean(errors.shop)}
+                aria-describedby="shop-hint shop-error"
+              />
+              <span className={styles.hint} id="shop-hint">
+                Use your store’s .myshopify.com domain.
+              </span>
+            </label>
+            <div
+              id="shop-error"
+              role={errors.shop ? "alert" : undefined}
+              className={styles.error}
+            >
+              {errors.shop}
+            </div>
+            <button className={styles.button} type="submit" disabled={busy}>
+              {busy ? "Connecting…" : "Log in"}
+            </button>
+          </Form>
+        </div>
+        <a className={styles.backLink} href="/">
+          Back to overview
+        </a>
+      </div>
+    </main>
   );
 }
