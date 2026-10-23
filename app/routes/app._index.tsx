@@ -12,6 +12,7 @@ import { checkOdooConnection, type Warehouse } from "../sync/odoo.server";
 import { inventoryPreview, loadLocations } from "../sync/shopify.server";
 import { applySettingsAction } from "../sync/settings.server";
 import styles from "../styles/dashboard.module.css";
+import SyncActivity from "../components/sync-activity";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
@@ -152,6 +153,7 @@ export default function Index() {
         </header>
 
         <s-section heading="Sync overview">
+          <SyncActivity />
           <dl className={styles.metrics}>
             <div>
               <dt>Paid orders · Shopify → Odoo</dt>

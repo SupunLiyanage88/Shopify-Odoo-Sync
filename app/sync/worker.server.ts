@@ -75,6 +75,28 @@ export async function runSyncCycle(now: Date): Promise<void> {
 export async function startSyncWorker(): Promise<() => Promise<void>> {
   if (!process.env.ALLOWED_SHOP)
     throw new SyncError("Set ALLOWED_SHOP before starting the worker.");
+  const workerId = `worker:${workerOwner}`;
+  await db.workerLease.deleteMany({
+    where: { id: { startsWith: "worker:" }, expiresAt: { lte: new Date() } },
+  });
+  await db.workerLease.upsert({
+    where: { id: workerId },
+    create: {
+      id: workerId,
+      owner: workerOwner,
+      expiresAt: new Date(Date.now() + 15000),
+    },
+    update: { expiresAt: new Date(Date.now() + 15000) },
+  });
+  // Stay online between sync cycles; a crashed worker's heartbeat expires.
+  const heartbeat = setInterval(() => {
+    void db.workerLease
+      .updateMany({
+        where: { id: workerId },
+        data: { expiresAt: new Date(Date.now() + 15000) },
+      })
+      .catch((error) => console.error(publicError(error)));
+  }, 5000);
   let stopped = false;
   const tick = async () => {
     if (!stopped)
@@ -90,6 +112,8 @@ export async function startSyncWorker(): Promise<() => Promise<void>> {
     stopped = true;
     clearInterval(timer);
     while (running) await new Promise((resolve) => setTimeout(resolve, 100));
+    clearInterval(heartbeat);
+    await db.workerLease.deleteMany({ where: { id: workerId } });
     await db.$disconnect();
   };
 }

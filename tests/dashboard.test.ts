@@ -46,6 +46,12 @@ beforeEach(() => {
   state.data.settings.heartbeat = undefined;
 });
 
+test("the overview includes an accessible live sync activity indicator", () => {
+  const html = renderToStaticMarkup(createElement(Dashboard));
+  expect(html).toContain('aria-label="Sync activity"');
+  expect(html).toContain("Checking worker status");
+});
+
 test("activation remains unavailable until stock has been previewed", () => {
   state.data.settings.previewAt = undefined;
   let html = renderToStaticMarkup(createElement(Dashboard));

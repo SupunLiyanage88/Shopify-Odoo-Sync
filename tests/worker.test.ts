@@ -2,7 +2,8 @@ import { expect, test, vi } from "vitest";
 import { fakeShopify } from "./shopify-fake";
 import { activate, fakeOdoo, shop } from "./fixtures";
 import db from "../app/db.server";
-import { runSyncCycle } from "../app/sync/worker.server";
+import { runSyncCycle, startSyncWorker } from "../app/sync/worker.server";
+import { workerOwner } from "../app/sync/jobs.server";
 vi.mock("node:dns/promises", () => ({
   lookup: async () => [{ address: "8.8.8.8", family: 4 }],
 }));
@@ -44,4 +45,30 @@ test("another worker lease prevents mutations", async () => {
   });
   await runSyncCycle(new Date());
   expect(state.creates).toBe(0);
+});
+
+test("worker renews its online heartbeat while waiting for the next sync cycle", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  let stop: (() => Promise<void>) | undefined;
+  const where = { id: `worker:${workerOwner}` };
+  try {
+    stop = await startSyncWorker();
+    const initial = await db.workerLease.findUniqueOrThrow({ where });
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(async () => {
+      const renewed = await db.workerLease.findUniqueOrThrow({ where });
+      expect(renewed.expiresAt.getTime()).toBeGreaterThan(
+        initial.expiresAt.getTime(),
+      );
+    });
+    expect(
+      (
+        await db.workerLease.findUniqueOrThrow({ where: { id: "sync" } })
+      ).expiresAt.getTime(),
+    ).toBe(0);
+  } finally {
+    await stop?.();
+    vi.useRealTimers();
+  }
+  expect(await db.workerLease.findUnique({ where })).toBeNull();
 });
