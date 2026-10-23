@@ -1,5 +1,7 @@
 import { Links, Meta, Outlet, Scripts, ScrollRestoration } from "react-router";
-import "./styles/base.css";
+import baseCss from "./styles/base.css?inline";
+import dashboardCss from "./styles/dashboard.module.css?inline";
+import indexCss from "./routes/_index/styles.module.css?inline";
 
 export default function App() {
   return (
@@ -14,6 +16,8 @@ export default function App() {
         />
         <Meta />
         <Links />
+        {/* Keep app styles when React 18 rebuilds the document after a hydration error. */}
+        <style>{`${baseCss}\n${dashboardCss}\n${indexCss}`}</style>
       </head>
       <body>
         <Outlet />
