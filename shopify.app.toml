@@ -2,7 +2,7 @@
 
 client_id = "ca38691eb9b2ef990bfa6597575312fa"
 name = "odoo-sync"
-application_url = "https://shopify-connector-eta.vercel.app"
+application_url = "https://shopify.dev/apps/default-app-home"
 embedded = true
 
 [access_scopes]
@@ -10,7 +10,7 @@ embedded = true
 scopes = "read_orders,read_products,read_inventory,write_inventory,read_locations,read_merchant_managed_fulfillment_orders"
 
 [auth]
-redirect_urls = [ "https://shopify-connector-eta.vercel.app/auth/callback" ]
+redirect_urls = [ "https://shopify.dev/apps/default-app-home/api/auth" ]
 
 [webhooks]
 api_version = "2026-10"
@@ -28,4 +28,5 @@ topics = ["app/scopes_update"]
 uri = "/webhooks/app/scopes_update"
 
 [build]
-automatically_update_urls_on_dev = false
+include_config_on_deploy = true
+automatically_update_urls_on_dev = true

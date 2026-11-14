@@ -127,13 +127,3 @@ CREATE UNIQUE INDEX "ProductReview_shop_eventKey_key" ON "ProductReview"("shop",
 
 -- CreateIndex
 CREATE INDEX "InventoryPublish_shop_inventoryItemId_status_idx" ON "InventoryPublish"("shop", "inventoryItemId", "status");
-
--- Prisma connects as the database owner. Block public Data API access to app data.
-ALTER TABLE "SyncSettings" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "SyncJob" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "WebhookReceipt" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "ProductReview" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "InventoryPublish" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "WorkerLease" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "Session" ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "_prisma_migrations" ENABLE ROW LEVEL SECURITY;
