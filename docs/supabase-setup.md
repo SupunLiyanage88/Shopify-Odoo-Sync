@@ -8,8 +8,10 @@ Fill the placeholders in `.env`. The other Shopify and Odoo values remain requir
 
 In your Supabase project, open **Connect** and copy the exact connection strings:
 
-- `DATABASE_URL`: Transaction pooler, port **6543**. Keep `pgbouncer=true&connection_limit=2&sslmode=require` as query parameters (use `&` after an existing `?`).
-- `DIRECT_URL`: Session pooler, port **5432**, for Prisma migrations. Keep `sslmode=require`. This works on IPv4 networks. A direct `db.PROJECT_REF.supabase.co:5432` URL also works where IPv6 or the project's IPv4 option is available.
+- `DATABASE_URL`: Transaction pooler, port **6543**. Keep `pgbouncer=true&connection_limit=2&sslmode=require&connect_timeout=30` as query parameters (use `&` after an existing `?`).
+- `DIRECT_URL`: Session pooler, port **5432**, for Prisma migrations. Keep `sslmode=require&connect_timeout=30`. This works on IPv4 networks. A direct `db.PROJECT_REF.supabase.co:5432` URL also works where IPv6 or the project's IPv4 option is available.
+
+The 30-second connection timeout allows more time for temporary pooler or network delays. Restart the app and worker after changing these environment values.
 
 Both URLs must point to the same database. Replace the project reference, host/region, and database password with the project's values. URL-encode special characters in the password. Supabase API keys (`anon`, publishable, `service_role`, or secret) are not database passwords and are not used by this app. Keep these connection strings server-side.
 
