@@ -291,17 +291,28 @@ export async function reconcileOrders(shop: string): Promise<void> {
   });
 }
 
+async function loadInventoryVariants(
+  shop: string,
+  locationId: string,
+): Promise<InventoryVariant[]> {
+  const variants = await pages<InventoryVariant>(
+    shop,
+    `query InventorySnapshot($cursor:String,$location:ID!){productVariants(first:100,after:$cursor){nodes{id sku inventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available","committed","reserved"]){name quantity}}}}pageInfo{hasNextPage endCursor}}}`,
+    "productVariants",
+    { location: locationId },
+  );
+  return variants.filter(
+    (variant) =>
+      variant.inventoryItem.tracked && variant.inventoryItem.inventoryLevel,
+  );
+}
+
 export async function loadInventorySnapshot(
   shop: string,
 ): Promise<InventorySnapshot> {
   const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
   const mapping = parseMapping(settings.mapping);
-  const variants = await pages<InventoryVariant>(
-    shop,
-    `query InventorySnapshot($cursor:String,$location:ID!){productVariants(first:100,after:$cursor){nodes{id sku inventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available","committed","reserved"]){name quantity}}}}pageInfo{hasNextPage endCursor}}}`,
-    "productVariants",
-    { location: mapping.locationId },
-  );
+  const variants = await loadInventoryVariants(shop, mapping.locationId);
   const headers = await pages<OrderHeader>(
     shop,
     `query OutstandingOrders($cursor:String){orders(first:50,after:$cursor,query:"status:open"){nodes{id updatedAt}pageInfo{hasNextPage endCursor}}}`,
@@ -314,12 +325,7 @@ export async function loadInventorySnapshot(
     order.fulfillmentOrders = await hydrateAllocations(shop, order.id);
     orders.push(order);
   }
-  return {
-    variants: variants.filter(
-      (v) => v.inventoryItem.tracked && v.inventoryItem.inventoryLevel,
-    ),
-    orders,
-  };
+  return { variants, orders };
 }
 export async function loadLocations(
   shop: string,
@@ -459,34 +465,54 @@ export async function inventoryPreview(shop: string): Promise<
 > {
   const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
   const mapping = parseMapping(settings.mapping);
-  const snapshot = await loadInventorySnapshot(shop);
-  const rows: Awaited<ReturnType<typeof inventoryPreview>> = [];
-  const duplicates = new Set(
-    snapshot.variants
-      .filter((v, i, all) => all.findIndex((x) => x.sku === v.sku) !== i)
-      .map((v) => v.sku),
-  );
-  for (const variant of snapshot.variants) {
+  const variants = await loadInventoryVariants(shop, mapping.locationId);
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { sku } of variants) {
+    if (!sku?.trim()) continue;
+    if (seen.has(sku)) duplicates.add(sku);
+    seen.add(sku);
+  }
+  const skus = [...seen].filter((sku) => !duplicates.has(sku));
+  const balances = new Map<string, number>();
+  const errors = new Map<string, string>();
+  const batchSize = 200;
+  for (let start = 0; start < skus.length; start += batchSize) {
+    const products = await resolveProducts(
+      skus.slice(start, start + batchSize),
+      mapping,
+      (sku, error) => errors.set(sku, error.message),
+    );
+    for (const [sku, product] of products) {
+      if (Number.isSafeInteger(product.free_qty)) {
+        balances.set(sku, Math.max(0, product.free_qty));
+      } else {
+        errors.set(
+          sku,
+          "Fractional or invalid free stock requires manual review.",
+        );
+      }
+    }
+  }
+  return variants.map((variant) => {
     const base = {
       variantId: variant.id,
       sku: variant.sku || "(missing SKU)",
       shopify: quantity(variant, "available"),
     };
-    try {
-      if (!variant.sku || duplicates.has(variant.sku))
-        throw new SyncError(
-          "Missing or duplicate Shopify SKU. Correct the match before syncing this product.",
-        );
-      const product = (await resolveProducts([variant.sku], mapping)).get(
-        variant.sku,
-      )!;
-      const stock = await readSellableStock([product.id], settings);
-      rows.push({ ...base, odoo: stock.get(product.id)!, error: null });
-    } catch (error) {
-      rows.push({ ...base, odoo: null, error: publicError(error) });
+    if (!variant.sku?.trim() || duplicates.has(variant.sku)) {
+      return {
+        ...base,
+        odoo: null,
+        error: "Missing or duplicate Shopify SKU. Correct the match before syncing this product.",
+      };
     }
-  }
-  return rows;
+    return {
+      ...base,
+      odoo: balances.get(variant.sku) ?? null,
+      error: errors.get(variant.sku) ?? null,
+    };
+  });
 }
 
 export async function publishInventory(shop: string): Promise<void> {

@@ -246,6 +246,7 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
 export async function resolveProducts(
   skus: string[],
   mapping: Mapping,
+  onInvalidSku?: (sku: string, error: SyncError) => void,
 ): Promise<Map<string, Product>> {
   if (skus.some((s) => !s.trim()))
     throw new SyncError(
@@ -312,22 +313,29 @@ export async function resolveProducts(
         p.active &&
         (!p.company_id || relationId(p.company_id) === mapping.companyId),
     );
-    if (matches.length !== 1)
-      throw new SyncError(
+    const [p] = matches;
+    let error: SyncError | undefined;
+    if (matches.length !== 1) {
+      error = new SyncError(
         `SKU ${sku}: expected one existing Odoo Internal Reference; found ${matches.length}.`,
       );
-    const p = matches[0];
-    if (
+    } else if (
       !p.is_storable ||
       (p.tracking !== "none" &&
         !(p.tracking === false && emptyQuantityTracking)) ||
       p.is_kits ||
       units[String(relationId(p.uom_id))] !== "uom.product_uom_unit"
-    )
-      throw new SyncError(
+    ) {
+      error = new SyncError(
         `SKU ${sku}: only stock-tracked individual units without kits, lots or serials are supported.`,
       );
-    result.set(sku, p);
+    }
+    if (error) {
+      if (!onInvalidSku) throw error;
+      onInvalidSku(sku, error);
+    } else {
+      result.set(sku, p);
+    }
   }
   return result;
 }

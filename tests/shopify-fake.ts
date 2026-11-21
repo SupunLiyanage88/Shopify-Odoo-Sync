@@ -24,6 +24,7 @@ export function fakeShopify() {
     refunded: false,
     duplicate: false,
     failScan: false,
+    failOutstanding: false,
     conflict: false,
     unknown: false,
     mutations: [] as MutationVariables[],
@@ -144,6 +145,7 @@ export function fakeShopify() {
           },
         };
       } else if (query.includes("OutstandingOrders")) {
+        if (state.failOutstanding) throw new Error("Order lookup failed");
         data = {
           orders: {
             nodes: state.outstanding && !state.unknown ? [order()] : [],

@@ -175,7 +175,9 @@ test("Shopify queries remain usable when excessive requested query cost is rejec
 test("preview flags an unmatched SKU while allowing an existing matched test product", async () => {
   const s = fakeShopify();
   s.extraUnmatched = true;
+  s.failOutstanding = true;
   fakeOdoo();
+  const fetchOdoo = vi.spyOn(globalThis, "fetch");
   await activate();
   const rows = await inventoryPreview(shop);
   expect(rows.find((r) => r.sku === "SKU-1")).toMatchObject({
@@ -186,6 +188,13 @@ test("preview flags an unmatched SKU while allowing an existing matched test pro
     odoo: null,
     error: expect.any(String),
   });
+  expect(
+    fetchOdoo.mock.calls.map(([url]) => new URL(String(url)).pathname),
+  ).toEqual([
+    "/json/2/product.product/fields_get",
+    "/json/2/product.product/search_read",
+    "/json/2/uom.uom/get_external_id",
+  ]);
 });
 
 test("reconciliation captures every page of original paid order lines", async () => {
