@@ -55,7 +55,9 @@ Record order/delivery IDs and quantities. Do not enable production publication u
 
 ## Production hosting
 
-For the Vercel/PostgreSQL deployment, follow [Vercel deployment instructions](docs/vercel-deployment.md). Vercel processes durable jobs through a secured per-minute cron instead of an always-running worker; local development remains SQLite-based.
+For Netlify, follow the [Netlify deployment instructions](docs/netlify-deployment.md). The app runs in Netlify Functions, and a scheduled function starts the background sync worker every minute.
+
+For the Vercel/PostgreSQL deployment, follow [Vercel deployment instructions](docs/vercel-deployment.md). Vercel processes durable jobs through a secured per-minute cron instead of an always-running worker.
 
 Open the existing `odoo-sync` app in the [Shopify Dev Dashboard](https://dev.shopify.com), and copy its Client secret from App settings into `SHOPIFY_API_SECRET` locally or your host's secrets. Verify the Client ID matches `SHOPIFY_API_KEY` and `shopify.app.toml`.
 

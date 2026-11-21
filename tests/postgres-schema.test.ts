@@ -8,7 +8,8 @@ test("PostgreSQL deployment models remain identical to local durable job models"
   expect(postgres.slice(postgres.indexOf("model SyncSettings"))).toBe(
     local.slice(local.indexOf("model SyncSettings")),
   );
-  expect(postgres).toContain('provider = "postgresql"');
+  expect(postgres).toMatch(/provider\s*=\s*"postgresql"/);
+  expect(postgres).toContain('binaryTargets = ["native", "rhel-openssl-3.0.x"]');
   const migration = readFileSync(
     "prisma/postgres/migrations/20261013000000_initial/migration.sql",
     "utf8",
