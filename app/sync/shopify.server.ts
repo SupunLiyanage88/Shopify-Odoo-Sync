@@ -27,6 +27,7 @@ type Page<T> = {
 };
 type Line = {
   id: string;
+  name?: string;
   sku: string | null;
   quantity: number;
   currentQuantity: number;
@@ -130,7 +131,7 @@ async function pages<T>(
 async function hydrateOrder(shop: string, header: OrderHeader): Promise<Order> {
   const nodes = await pages<Line>(
     shop,
-    `query OrderLines($id:ID!,$cursor:String){order(id:$id){lineItems(first:100,after:$cursor){nodes{id sku quantity currentQuantity unfulfilledQuantity variant{id sku inventoryItem{tracked}}}pageInfo{hasNextPage endCursor}}}}`,
+    `query OrderLines($id:ID!,$cursor:String){order(id:$id){lineItems(first:100,after:$cursor){nodes{id name sku quantity currentQuantity unfulfilledQuantity variant{id sku inventoryItem{tracked}}}pageInfo{hasNextPage endCursor}}}}`,
     "lineItems",
     { id: header.id },
     "order",
@@ -206,6 +207,7 @@ function lines(order: Order): PaidOrder["lines"] {
     .map((l) => ({
       variantId: l.variant?.id || "",
       sku: l.variant?.sku || l.sku,
+      ...(l.name ? { name: l.name } : {}),
       quantity: l.quantity,
       inventoryTracked: l.variant?.inventoryItem.tracked !== false,
     }));
@@ -365,6 +367,58 @@ export async function readCurrentSkus(
     );
   return skus;
 }
+export async function readOrderAvailability(
+  shop: string,
+  locationId: string,
+  lines: PaidOrder["lines"],
+): Promise<Record<string, number>> {
+  const ids = [
+    ...new Set(
+      lines
+        .filter(
+          (line) =>
+            line.inventoryTracked &&
+            /^gid:\/\/shopify\/ProductVariant\/\d+$/.test(line.variantId),
+        )
+        .map((line) => line.variantId),
+    ),
+  ];
+  const balances: [string, number][] = [];
+  for (let start = 0; start < ids.length; start += 100) {
+    const { nodes } = await graphql<{ nodes: (InventoryVariant | null)[] }>(
+      shop,
+      `
+        query PaidOrderAvailability($ids: [ID!]!, $location: ID!) {
+          nodes(ids: $ids) {
+            ... on ProductVariant {
+              id
+              inventoryItem {
+                tracked
+                inventoryLevel(locationId: $location) {
+                  quantities(names: ["available"]) {
+                    name
+                    quantity
+                  }
+                }
+              }
+            }
+          }
+        }
+      `,
+      { ids: ids.slice(start, start + 100), location: locationId },
+    );
+    for (const node of nodes) {
+      if (!node?.inventoryItem?.tracked) continue;
+      const available = node.inventoryItem.inventoryLevel?.quantities.find(
+        (value) => value.name === "available",
+      )?.quantity;
+      if (available !== undefined && Number.isSafeInteger(available))
+        balances.push([node.id, available]);
+    }
+  }
+  return Object.fromEntries(balances);
+}
+
 function quantity(variant: InventoryVariant, name: string): number {
   const value = variant.inventoryItem.inventoryLevel?.quantities.find(
     (q) => q.name === name,

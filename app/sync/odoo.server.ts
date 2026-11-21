@@ -12,6 +12,7 @@ import {
   SyncError,
   type Mapping,
   type PaidOrder,
+  type PaidOrderInventory,
 } from "./jobs.server";
 
 type Relation = [number, string] | false;
@@ -331,11 +332,10 @@ export async function resolveProducts(
   return result;
 }
 
-export async function readSellableStock(
+async function readFreeStock(
   productIds: number[],
-  settings: SyncSettings,
+  m: Mapping,
 ): Promise<Map<number, number>> {
-  const m = parseMapping(settings.mapping);
   const rows = await odooCall<{ id: number; free_qty: number }[]>(
     "product.product",
     "read",
@@ -355,13 +355,25 @@ export async function readSellableStock(
       throw new SyncError(
         "Fractional or invalid free stock requires manual review.",
       );
-    result.set(p.id, Math.max(0, p.free_qty));
+    result.set(p.id, p.free_qty);
   }
   if (result.size !== new Set(productIds).size)
     throw new SyncError(
       "Odoo did not return every matched product stock balance.",
     );
   return result;
+}
+
+export async function readSellableStock(
+  productIds: number[],
+  settings: SyncSettings,
+): Promise<Map<number, number>> {
+  const balances = await readFreeStock(
+    productIds,
+    parseMapping(settings.mapping),
+  );
+  for (const [id, free] of balances) balances.set(id, Math.max(0, free));
+  return balances;
 }
 
 export async function processOdooDelivery(jobId: string): Promise<void> {
@@ -713,6 +725,7 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
         false,
         true,
       );
+    let inventoryAfter: PaidOrderInventory | undefined;
     if (picking.state !== "done") {
       if (picking.state === "cancel")
         throw new SyncError(
@@ -763,10 +776,46 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
           true,
         );
       await validateMoves(await readMoves(), true);
+      const products = resolved;
+      const [odoo, shopify] = await Promise.allSettled([
+        readFreeStock(
+          products.map((line) => line.productId),
+          mapping,
+        ),
+        import("./shopify.server").then(({ readOrderAvailability }) =>
+          readOrderAvailability(
+            job.shop,
+            mapping.locationId,
+            job.lines as PaidOrder["lines"],
+          ),
+        ),
+      ]);
+      // Balance reads are report data. A confirmed delivery stays complete if either read fails.
+      const odooBalances =
+        odoo.status === "fulfilled"
+          ? Object.fromEntries(
+              products.map((line) => [
+                line.sku,
+                odoo.value.get(line.productId)!,
+              ]),
+            )
+          : {};
+      const shopifyBalances =
+        shopify.status === "fulfilled" ? shopify.value : {};
+      if (
+        Object.keys(odooBalances).length ||
+        Object.keys(shopifyBalances).length
+      ) {
+        inventoryAfter = {
+          capturedAt: new Date().toISOString(),
+          odoo: odooBalances,
+          shopify: shopifyBalances,
+        };
+      }
     }
     await db.syncJob.update({
       where: { id: jobId },
-      data: { status: "synced", intent: null, error: null },
+      data: { status: "synced", intent: null, error: null, inventoryAfter },
     });
   } catch (error) {
     if (error instanceof ExecutionDeadlineError) throw error;

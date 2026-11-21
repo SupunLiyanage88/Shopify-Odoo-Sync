@@ -10,12 +10,18 @@ vi.mock("node:dns/promises", () => ({
 }));
 test("complete paid sale, replay, restart, receipt and manual return flow", async () => {
   const s = fakeShopify();
+  s.available = 7;
   const { state } = fakeOdoo();
   await activate();
   await runSyncCycle(new Date());
   expect(state.stock).toBe(8);
   expect(s.available).toBe(8);
   expect(state.creates).toBe(1);
+  const job = await db.syncJob.findFirstOrThrow({ where: { shop } });
+  expect(job.inventoryAfter).toMatchObject({
+    odoo: { "SKU-1": 8 },
+    shopify: { "gid://shopify/ProductVariant/9": 7 },
+  });
   await enqueuePaidOrder(shop, "replayed", paid);
   await db.$disconnect();
   await runSyncCycle(new Date());
@@ -25,6 +31,10 @@ test("complete paid sale, replay, restart, receipt and manual return flow", asyn
   state.stock += 5;
   await runSyncCycle(new Date());
   expect(s.available).toBe(13);
+  expect(
+    (await db.syncJob.findUniqueOrThrow({ where: { id: job.id } }))
+      .inventoryAfter,
+  ).toEqual(job.inventoryAfter);
   s.refunded = true;
   s.committed = 0;
   s.outstanding = false;
@@ -50,4 +60,19 @@ test("complete paid sale, replay, restart, receipt and manual return flow", asyn
       (c) => c.model === "product.product" && c.method === "create",
     ),
   ).toBe(false);
+});
+
+test("a failed Shopify balance read preserves the completed delivery and Odoo balance", async () => {
+  const shopify = fakeShopify();
+  shopify.failPaidAvailability = true;
+  const { state } = fakeOdoo();
+  await activate();
+  await runSyncCycle(new Date());
+  const job = await db.syncJob.findFirstOrThrow({ where: { shop } });
+  expect(job.status).toBe("synced");
+  expect(job.inventoryAfter).toMatchObject({
+    odoo: { "SKU-1": 8 },
+    shopify: {},
+  });
+  expect(state.validates).toBe(1);
 });

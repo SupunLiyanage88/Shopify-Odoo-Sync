@@ -34,11 +34,15 @@ export default function Auth() {
   return (
     <main className={styles.index}>
       <div className={styles.content}>
-        <p className={styles.eyebrow}>Inventory connector</p>
-        <h1 className={styles.heading}>Connect your Shopify store</h1>
-        <p className={styles.text}>
-          Sign in to manage your Shopify and Odoo inventory sync.
-        </p>
+        <div className={styles.intro}>
+          <h1 className={styles.heading}>Connect your Shopify store</h1>
+          <p className={styles.text}>
+            Enter your store’s domain to open inventory sync in Shopify Admin.
+          </p>
+          <a className={styles.backLink} href="/">
+            Back to overview
+          </a>
+        </div>
         <div className={styles.card}>
           <Form method="post" className={styles.form}>
             <label className={styles.label} htmlFor="shop">
@@ -54,7 +58,9 @@ export default function Auth() {
                 autoCapitalize="none"
                 spellCheck={false}
                 aria-invalid={Boolean(errors.shop)}
-                aria-describedby="shop-hint shop-error"
+                aria-describedby={
+                  errors.shop ? "shop-hint shop-error" : "shop-hint"
+                }
               />
               <span className={styles.hint} id="shop-hint">
                 Use your store’s .myshopify.com domain.
@@ -68,13 +74,10 @@ export default function Auth() {
               {errors.shop}
             </div>
             <button className={styles.button} type="submit" disabled={busy}>
-              {busy ? "Connecting…" : "Log in"}
+              {busy ? "Connecting…" : "Continue to Shopify"}
             </button>
           </Form>
         </div>
-        <a className={styles.backLink} href="/">
-          Back to overview
-        </a>
       </div>
     </main>
   );

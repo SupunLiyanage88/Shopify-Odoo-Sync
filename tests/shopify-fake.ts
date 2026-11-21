@@ -35,6 +35,7 @@ export function fakeShopify() {
     extraUnmatched: false,
     linePagination: false,
     failLinePage: false,
+    failPaidAvailability: false,
   };
   const line = () => ({
     id: "gid://shopify/LineItem/1",
@@ -218,6 +219,24 @@ export function fakeShopify() {
             },
           };
         }
+      } else if (query.includes("PaidOrderAvailability")) {
+        if (state.failPaidAvailability)
+          return Response.json({ errors: [{ message: "Unavailable" }] });
+        data = {
+          nodes: [
+            {
+              id: "gid://shopify/ProductVariant/9",
+              inventoryItem: {
+                tracked: true,
+                inventoryLevel: {
+                  quantities: [
+                    { name: "available", quantity: state.available },
+                  ],
+                },
+              },
+            },
+          ],
+        };
       } else if (query.includes("CurrentSkus"))
         data = {
           nodes: [{ id: "gid://shopify/ProductVariant/9", sku: "SKU-1" }],

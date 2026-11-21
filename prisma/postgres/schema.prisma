@@ -36,6 +36,7 @@ model SyncJob {
   paidAt DateTime
   lines Json
   resolved Json?
+  inventoryAfter Json?
   mapping Json
   status String @default("queued")
   deliveryId Int?
