@@ -4,6 +4,8 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  # Shopify publishes the client ID, app URL, and requested scopes.
+  SECRETS_SCAN_OMIT_KEYS = "SHOPIFY_API_KEY,SHOPIFY_APP_URL,SCOPES"
 
 [functions]
   node_bundler = "esbuild"

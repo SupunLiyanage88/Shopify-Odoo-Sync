@@ -15,6 +15,8 @@ Import `Shopify-Connector` into the `odoosync` Netlify project. Deploy `main` on
 
 Add these in **Project configuration → Environment variables** for the **Production** deploy context. Include the **Functions** scope when scope selection is available. Enter credentials directly in Netlify and keep production credentials out of Deploy Previews and branch deploys.
 
+`SHOPIFY_API_KEY`, `SHOPIFY_APP_URL`, and `SCOPES` are public app settings. Keep **Contains secret values** enabled for the Shopify client secret, Odoo API key, PostgreSQL connection strings, and cron secret. Use the actual production app URL in place of the placeholder from `.env.example`.
+
 | Variable                                   | Value                                                                                          |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | `SHOPIFY_APP_URL`                          | `https://odoosync.netlify.app`, or the final production origin                                 |
