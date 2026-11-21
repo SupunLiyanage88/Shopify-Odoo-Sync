@@ -7,12 +7,53 @@ import { useFetcher, useLoaderData, useRevalidator } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
-import { assertShop, parseMapping, publicError } from "../sync/jobs.server";
+import {
+  assertShop,
+  parseMapping,
+  publicError,
+  type Mapping,
+  type PaidOrder,
+  type PaidOrderInventory,
+} from "../sync/jobs.server";
 import { checkOdooConnection, type Warehouse } from "../sync/odoo.server";
 import { inventoryPreview, loadLocations } from "../sync/shopify.server";
 import { applySettingsAction } from "../sync/settings.server";
 import styles from "../styles/dashboard.module.css";
 import SyncActivity from "../components/sync-activity";
+
+const jobFields = {
+  id: true,
+  orderId: true,
+  paidAt: true,
+  status: true,
+  deliveryName: true,
+  error: true,
+  lines: true,
+  mapping: true,
+  inventoryAfter: true,
+} as const;
+
+const jobLabels: Record<string, string> = {
+  synced: "Synced",
+  queued: "Queued",
+  processing: "Processing",
+  blocked: "Blocked",
+  review: "Needs review",
+  retry: "Retry scheduled",
+  manual: "Handled manually",
+};
+const publishLabels: Record<string, string> = {
+  synced: "Published",
+  pending: "Pending",
+  not_sent: "Unsent",
+  uncertain: "Needs verification",
+  conflict: "Rejected",
+  blocked: "Blocked",
+};
+
+function formatTime(value: string) {
+  return new Date(value).toLocaleString("en-GB", { timeZone: "Asia/Colombo" });
+}
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
@@ -39,31 +80,27 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
   const recentJobs = await db.syncJob.findMany({
     where: { shop },
-    orderBy: { createdAt: "desc" },
+    orderBy: { paidAt: "desc" },
     take: 25,
-    select: {
-      id: true,
-      orderId: true,
-      status: true,
-      deliveryName: true,
-      error: true,
-    },
+    select: jobFields,
   });
   const unresolvedJobs = await db.syncJob.findMany({
     where: { shop, status: { notIn: ["synced", "manual"] } },
-    orderBy: { createdAt: "asc" },
-    select: {
-      id: true,
-      orderId: true,
-      status: true,
-      deliveryName: true,
-      error: true,
-    },
+    orderBy: { paidAt: "desc" },
+    select: jobFields,
   });
+  const unresolvedIds = new Set(unresolvedJobs.map((job) => job.id));
   const jobs = [
     ...unresolvedJobs,
-    ...recentJobs.filter((j) => !unresolvedJobs.some((u) => u.id === j.id)),
-  ];
+    ...recentJobs.filter((job) => !unresolvedIds.has(job.id)),
+  ].map(({ paidAt, lines, inventoryAfter, mapping, ...job }) => ({
+    ...job,
+    paidAt: paidAt.toISOString(),
+    lines: lines as PaidOrder["lines"],
+    inventoryAfter: inventoryAfter as PaidOrderInventory | null,
+    locationId: (mapping as Mapping).locationId,
+    warehouseId: (mapping as Mapping).warehouseId,
+  }));
   const holds = await db.productReview.findMany({
     where: { shop, clearedAt: null },
     orderBy: { createdAt: "asc" },
@@ -77,6 +114,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     select: {
       id: true,
       inventoryItemId: true,
+      locationId: true,
+      createdAt: true,
       expected: true,
       target: true,
       status: true,
@@ -100,7 +139,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
     connectionError,
     jobs,
     holds,
-    publishes,
+    publishes: publishes.map((publish) => ({
+      ...publish,
+      createdAt: publish.createdAt.toISOString(),
+    })),
     liveTestConfirmed: process.env.LIVE_TEST_CONFIRMED === "true",
     odooConfigured: Boolean(process.env.ODOO_URL && process.env.ODOO_API_KEY),
   };
@@ -136,24 +178,27 @@ export default function Index() {
         disabled={busy || revalidator.state !== "idle" || undefined}
         loading={revalidator.state !== "idle" || undefined}
       >
-        Refresh status
+        Refresh dashboard
       </s-button>
       <div className={styles.dashboard}>
         <header className={styles.intro}>
           <div>
-            <p className={styles.eyebrow}>Shopify ↔ Odoo</p>
-            <h2>Your inventory, connected.</h2>
-            <p className={styles.muted}>
-              {data.shop} · Odoo 19 Online · One warehouse
-            </p>
+            <p className={styles.eyebrow}>{data.shop}</p>
+            <h2>Shopify ↔ Odoo</h2>
+            <p>Track paid orders and stock across both systems.</p>
           </div>
-          <a className={styles.jumpLink} href="#activity">
-            View recent activity ↓
-          </a>
+          <SyncActivity />
         </header>
+        <nav className={styles.quickNav} aria-label="Inventory sync sections">
+          <a href="#orders">Paid orders</a>
+          <a href="#inventory">Inventory updates</a>
+          <a href="#corrections">
+            Corrections{data.holds.length ? ` (${data.holds.length})` : ""}
+          </a>
+          <a href="#setup">Sync settings</a>
+        </nav>
 
         <s-section heading="Sync overview">
-          <SyncActivity />
           <dl className={styles.metrics}>
             <div>
               <dt>Paid orders · Shopify → Odoo</dt>
@@ -192,17 +237,13 @@ export default function Index() {
               <dd className={styles.heartbeat}>
                 {data.settings.heartbeat ? (
                   <time dateTime={data.settings.heartbeat}>
-                    {new Date(data.settings.heartbeat).toLocaleString("en-GB", {
-                      timeZone: "Asia/Colombo",
-                    })}
+                    {formatTime(data.settings.heartbeat)}
                   </time>
                 ) : (
                   "Not started yet"
                 )}
               </dd>
-              <dd className={styles.metricDetail}>
-                Refresh status to see the latest heartbeat.
-              </dd>
+              <dd className={styles.metricDetail}>Last recorded sync cycle.</dd>
             </div>
           </dl>
         </s-section>
@@ -226,13 +267,282 @@ export default function Index() {
           </p>
         )}
 
-        <div className={styles.setup}>
+        <s-section id="orders" heading="Recent paid orders">
+          {!data.jobs.length && (
+            <p className={styles.empty}>
+              No paid orders processed since activation. New orders will appear
+              here.
+            </p>
+          )}
+          {data.jobs.length > 0 && (
+            <p className={styles.sectionNote}>
+              Open an order to see which products moved and the stock captured
+              after delivery. Orders still in progress or needing attention
+              appear first.
+            </p>
+          )}
+          <ul className={styles.records}>
+            {data.jobs.map((job, index) => (
+              <li key={job.id} className={styles.record}>
+                <div className={styles.rowHeading}>
+                  <a
+                    href={`https://${data.shop}/admin/orders/${job.orderId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Order {job.orderId}
+                    <span className={styles.srOnly}> (opens in a new tab)</span>
+                  </a>
+                  <span
+                    className={
+                      job.status === "synced"
+                        ? styles.successBadge
+                        : ["blocked", "review", "retry"].includes(job.status)
+                          ? styles.warningBadge
+                          : styles.badge
+                    }
+                  >
+                    {jobLabels[job.status] ?? job.status}
+                  </span>
+                </div>
+                <p className={styles.hint}>
+                  Paid{" "}
+                  <time dateTime={job.paidAt}>{formatTime(job.paidAt)}</time>
+                  {job.deliveryName && ` · Odoo delivery ${job.deliveryName}`}
+                </p>
+                {job.error && <p className={styles.errorText}>{job.error}</p>}
+                <details className={styles.orderDetails} open={index === 0}>
+                  <summary>
+                    {job.lines.length}{" "}
+                    {job.lines.length === 1 ? "order line" : "order lines"} ·
+                    Inventory details
+                  </summary>
+                  <div className={styles.detailBody}>
+                    {job.inventoryAfter ? (
+                      <p className={styles.hint}>
+                        Captured{" "}
+                        <time dateTime={job.inventoryAfter.capturedAt}>
+                          {formatTime(job.inventoryAfter.capturedAt)}
+                        </time>{" "}
+                        (Sri Lanka time), after Odoo delivery and before any
+                        Shopify publishing.
+                      </p>
+                    ) : (
+                      <p className={styles.hint}>
+                        No post-delivery stock snapshot available.
+                      </p>
+                    )}
+                    <p className={styles.hint}>
+                      Shopify{" "}
+                      {data.locations.find(
+                        (location) => location.id === job.locationId,
+                      )?.name || `location #${job.locationId.split("/").pop()}`}
+                      {" · "}
+                      Odoo{" "}
+                      {data.warehouses.find(
+                        (warehouse) =>
+                          warehouse.warehouseId === job.warehouseId,
+                      )?.name || `warehouse #${job.warehouseId}`}
+                    </p>
+                    <ul className={styles.products}>
+                      {job.lines.map((line, lineIndex) => {
+                        const available =
+                          job.inventoryAfter?.shopify[line.variantId];
+                        const free = line.sku
+                          ? job.inventoryAfter?.odoo[line.sku]
+                          : undefined;
+                        return (
+                          <li key={lineIndex} className={styles.product}>
+                            <div>
+                              <strong>
+                                {line.name ||
+                                  line.sku ||
+                                  (line.variantId
+                                    ? `Variant #${line.variantId.split("/").pop()}`
+                                    : "Order item")}
+                              </strong>
+                              <p className={styles.hint}>
+                                {line.sku
+                                  ? `SKU ${line.sku}`
+                                  : "SKU unavailable"}
+                              </p>
+                            </div>
+                            <dl className={styles.productBalances}>
+                              <div>
+                                <dt>Paid quantity</dt>
+                                <dd>{line.quantity}</dd>
+                              </div>
+                              <div>
+                                <dt>Odoo stock moved</dt>
+                                <dd>
+                                  {!line.inventoryTracked
+                                    ? "Untracked"
+                                    : job.status === "synced" &&
+                                        job.deliveryName
+                                      ? `−${line.quantity}`
+                                      : "Unconfirmed"}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>Shopify available</dt>
+                                <dd>
+                                  {!line.inventoryTracked
+                                    ? "Untracked"
+                                    : Number.isSafeInteger(available)
+                                      ? available
+                                      : "Unavailable"}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>Odoo free stock</dt>
+                                <dd>
+                                  {!line.inventoryTracked
+                                    ? "Untracked"
+                                    : Number.isSafeInteger(free)
+                                      ? free
+                                      : "Unavailable"}
+                                </dd>
+                              </div>
+                            </dl>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                </details>
+                {["blocked", "review", "retry"].includes(job.status) && (
+                  <fetcher.Form method="post">
+                    <input type="hidden" name="intent" value="retryJob" />
+                    <input type="hidden" name="id" value={job.id} />
+                    <s-button
+                      type="submit"
+                      disabled={busy || undefined}
+                      loading={
+                        (pendingIntent === "retryJob" &&
+                          fetcher.formData?.get("id") === job.id) ||
+                        undefined
+                      }
+                    >
+                      Retry after correction
+                    </s-button>
+                  </fetcher.Form>
+                )}
+              </li>
+            ))}
+          </ul>
+        </s-section>
+        <s-section id="inventory" heading="Recent inventory updates">
+          {!data.publishes.length && (
+            <p className={styles.empty}>
+              No inventory writes yet. Equal balances are left unchanged.
+            </p>
+          )}
+          <ul className={styles.inventoryRecords}>
+            {data.publishes.map((p) => (
+              <li key={p.id} className={styles.record}>
+                <div className={styles.rowHeading}>
+                  <strong>
+                    Shopify item #{p.inventoryItemId.split("/").pop()}
+                  </strong>
+                  <span
+                    className={
+                      p.status === "synced"
+                        ? styles.successBadge
+                        : styles.warningBadge
+                    }
+                  >
+                    {publishLabels[p.status] ?? p.status}
+                  </span>
+                </div>
+                <p className={styles.hint}>
+                  {data.locations.find(
+                    (location) => location.id === p.locationId,
+                  )?.name || `Location #${p.locationId.split("/").pop()}`}
+                  {" · "}
+                  <time dateTime={p.createdAt}>{formatTime(p.createdAt)}</time>
+                </p>
+                <dl className={styles.publishBalances}>
+                  <div>
+                    <dt>Previous available</dt>
+                    <dd>{p.expected}</dd>
+                  </div>
+                  <div>
+                    <dt>
+                      {p.status === "synced"
+                        ? "Published available"
+                        : "Target available"}
+                    </dt>
+                    <dd>{p.target}</dd>
+                  </div>
+                </dl>
+                {p.error && <p className={styles.errorText}>{p.error}</p>}
+              </li>
+            ))}
+          </ul>
+        </s-section>
+
+        <s-section id="corrections" heading="Manual corrections">
+          <div className={styles.stack}>
+            <p className={styles.muted}>
+              Handle refunds and cancellations in Odoo. Affected inventory
+              publishing pauses until each correction is reviewed.
+            </p>
+            {!data.holds.length && (
+              <p className={styles.empty}>No corrections awaiting review.</p>
+            )}
+            {data.holds.map((hold) => (
+              <article key={hold.id} className={styles.review}>
+                <div className={styles.rowHeading}>
+                  <h3>{hold.sku || "All inventory (unmatched event)"}</h3>
+                  <span className={styles.warningBadge}>Needs review</span>
+                </div>
+                <p className={styles.muted}>Order {hold.orderId}</p>
+                <p>{hold.reason}</p>
+                <fetcher.Form method="post" className={styles.stack}>
+                  <input
+                    type="hidden"
+                    name="intent"
+                    value="confirmManualCorrection"
+                  />
+                  <input type="hidden" name="id" value={hold.id} />
+                  <label className={styles.checkbox}>
+                    <input
+                      type="checkbox"
+                      name="acknowledge"
+                      value="yes"
+                      required
+                      disabled={busy}
+                    />
+                    <span>
+                      I checked and corrected the affected Odoo stock and
+                      delivery.
+                    </span>
+                  </label>
+                  <div>
+                    <s-button
+                      type="submit"
+                      disabled={busy || undefined}
+                      loading={
+                        (pendingIntent === "confirmManualCorrection" &&
+                          fetcher.formData?.get("id") === hold.id) ||
+                        undefined
+                      }
+                    >
+                      Confirm this correction
+                    </s-button>
+                  </div>
+                </fetcher.Form>
+              </article>
+            ))}
+          </div>
+        </s-section>
+
+        <div id="setup" className={styles.setup}>
           <s-section heading="1. Verify connections">
             <div className={styles.stack}>
               <p className={styles.muted}>
-                Connect your store and Odoo, then choose where inventory should
-                sync. Match Shopify SKUs to existing Odoo Internal References;
-                products are never created.
+                Check access to both systems before choosing locations. Shopify
+                SKUs must match Odoo Internal References.
               </p>
               {!data.odooConfigured && (
                 <p className={styles.warning}>
@@ -477,148 +787,6 @@ export default function Index() {
             </div>
           </div>
         </s-section>
-
-        <s-section heading="Manual corrections">
-          <div className={styles.stack}>
-            <p className={styles.muted}>
-              Handle refunds and cancellations in Odoo. Affected inventory
-              publishing pauses until each correction is reviewed.
-            </p>
-            {!data.holds.length && (
-              <p className={styles.empty}>No corrections awaiting review.</p>
-            )}
-            {data.holds.map((hold) => (
-              <article key={hold.id} className={styles.review}>
-                <div className={styles.rowHeading}>
-                  <h3>{hold.sku || "All inventory (unmatched event)"}</h3>
-                  <span className={styles.warningBadge}>Needs review</span>
-                </div>
-                <p className={styles.muted}>Order {hold.orderId}</p>
-                <p>{hold.reason}</p>
-                <fetcher.Form method="post" className={styles.stack}>
-                  <input
-                    type="hidden"
-                    name="intent"
-                    value="confirmManualCorrection"
-                  />
-                  <input type="hidden" name="id" value={hold.id} />
-                  <label className={styles.checkbox}>
-                    <input
-                      type="checkbox"
-                      name="acknowledge"
-                      value="yes"
-                      required
-                      disabled={busy}
-                    />
-                    <span>
-                      I checked and corrected the affected Odoo stock and
-                      delivery.
-                    </span>
-                  </label>
-                  <div>
-                    <s-button
-                      type="submit"
-                      disabled={busy || undefined}
-                      loading={
-                        (pendingIntent === "confirmManualCorrection" &&
-                          fetcher.formData?.get("id") === hold.id) ||
-                        undefined
-                      }
-                    >
-                      Confirm this correction
-                    </s-button>
-                  </div>
-                </fetcher.Form>
-              </article>
-            ))}
-          </div>
-        </s-section>
-
-        <div id="activity" className={styles.activity}>
-          <s-section heading="Recent paid orders">
-            {!data.jobs.length && (
-              <p className={styles.empty}>
-                No paid orders processed since activation. New orders will
-                appear here.
-              </p>
-            )}
-            <ul className={styles.records}>
-              {data.jobs.map((job) => (
-                <li key={job.id} className={styles.record}>
-                  <div className={styles.rowHeading}>
-                    <a
-                      href={`https://${data.shop}/admin/orders/${job.orderId}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Order {job.orderId}
-                      <span className={styles.srOnly}>
-                        {" "}
-                        (opens in a new tab)
-                      </span>
-                    </a>
-                    <span
-                      className={
-                        job.status === "synced"
-                          ? styles.successBadge
-                          : styles.badge
-                      }
-                    >
-                      {job.status}
-                    </span>
-                  </div>
-                  {job.deliveryName && (
-                    <p className={styles.muted}>Delivery {job.deliveryName}</p>
-                  )}
-                  {job.error && <p className={styles.errorText}>{job.error}</p>}
-                  {["blocked", "review", "retry"].includes(job.status) && (
-                    <fetcher.Form method="post">
-                      <input type="hidden" name="intent" value="retryJob" />
-                      <input type="hidden" name="id" value={job.id} />
-                      <s-button
-                        type="submit"
-                        disabled={busy || undefined}
-                        loading={
-                          (pendingIntent === "retryJob" &&
-                            fetcher.formData?.get("id") === job.id) ||
-                          undefined
-                        }
-                      >
-                        Retry after correction
-                      </s-button>
-                    </fetcher.Form>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </s-section>
-          <s-section heading="Recent inventory updates">
-            {!data.publishes.length && (
-              <p className={styles.empty}>
-                No inventory writes yet. Equal balances are left unchanged.
-              </p>
-            )}
-            <ul className={styles.records}>
-              {data.publishes.map((p) => (
-                <li key={p.id} className={styles.record}>
-                  <div className={styles.rowHeading}>
-                    <strong>Item {p.inventoryItemId.split("/").pop()}</strong>
-                    <span className={styles.badge}>{p.status}</span>
-                  </div>
-                  <p className={styles.balance}>
-                    {p.expected} <span aria-label="changed to">→</span>{" "}
-                    {p.target}
-                  </p>
-                  {p.error && <p className={styles.errorText}>{p.error}</p>}
-                </li>
-              ))}
-            </ul>
-          </s-section>
-        </div>
-        <p className={styles.footer}>
-          Only existing products are synced. Review stock changes in both
-          systems before activation.
-        </p>
       </div>
     </s-page>
   );
