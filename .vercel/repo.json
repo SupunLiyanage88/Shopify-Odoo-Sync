@@ -1,0 +1,11 @@
+{
+  "remoteName": "origin",
+  "projects": [
+    {
+      "id": "prj_DQ67adj2fL21YdFWFGMQUhlK6sTd",
+      "name": "shopify-connector",
+      "directory": ".",
+      "orgId": "team_EBU6X4u4aYPub15VnXX8EcaB"
+    }
+  ]
+}

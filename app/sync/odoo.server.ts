@@ -2,6 +2,10 @@ import { lookup } from "node:dns/promises";
 import type { Prisma, SyncSettings } from "@prisma/client";
 import db from "../db.server";
 import {
+  assertExecutionTime,
+  ExecutionDeadlineError,
+} from "./execution.server";
+import {
   assertWritable,
   parseMapping,
   publicError,
@@ -71,6 +75,7 @@ export async function odooCall<T = unknown>(
   method: string,
   args: Record<string, unknown>,
 ): Promise<T> {
+  assertExecutionTime();
   let base: URL;
   try {
     base = new URL(process.env.ODOO_URL || "");
@@ -360,6 +365,7 @@ export async function readSellableStock(
 }
 
 export async function processOdooDelivery(jobId: string): Promise<void> {
+  assertExecutionTime();
   let job = await db.syncJob.findUniqueOrThrow({ where: { id: jobId } });
   if (["synced", "manual"].includes(job.status)) return;
   try {
@@ -763,6 +769,7 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
       data: { status: "synced", intent: null, error: null },
     });
   } catch (error) {
+    if (error instanceof ExecutionDeadlineError) throw error;
     job = await db.syncJob.findUniqueOrThrow({ where: { id: jobId } });
     const attempts = job.attempts + 1;
     const transient =

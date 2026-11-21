@@ -1,0 +1,112 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+// Note that some adapters may set a maximum length for the String type by default, please ensure your strings are long
+// enough when changing adapters.
+// See https://www.prisma.io/docs/orm/reference/prisma-schema-reference#string for more information
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model SyncSettings {
+  shop String @id
+  installed Boolean @default(true)
+  enabled Boolean @default(false)
+  publishing Boolean @default(false)
+  mapping Json?
+  activatedAt DateTime?
+  checkpoint DateTime?
+  checkedAt DateTime?
+  previewAt DateTime?
+  heartbeat DateTime?
+  error String?
+}
+
+model SyncJob {
+  id String @id @default(cuid())
+  shop String
+  orderId String
+  paidAt DateTime
+  lines Json
+  resolved Json?
+  mapping Json
+  status String @default("queued")
+  deliveryId Int?
+  deliveryName String?
+  intent String?
+  attempts Int @default(0)
+  nextAttempt DateTime @default(now())
+  error String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([shop, orderId])
+  @@index([shop, status, nextAttempt])
+}
+
+model WebhookReceipt {
+  id String @id @default(cuid())
+  shop String
+  receiptId String
+  createdAt DateTime @default(now())
+  @@unique([shop, receiptId])
+}
+
+model ProductReview {
+  id String @id @default(cuid())
+  shop String
+  eventKey String
+  orderId String
+  variantId String?
+  sku String?
+  reason String
+  clearedAt DateTime?
+  createdAt DateTime @default(now())
+  @@unique([shop, eventKey])
+}
+
+model InventoryPublish {
+  id String @id
+  shop String
+  inventoryItemId String
+  locationId String
+  expected Int
+  target Int
+  status String @default("pending")
+  error String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([shop, inventoryItemId, status])
+}
+
+model WorkerLease {
+  id String @id
+  owner String
+  expiresAt DateTime
+}
+
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}

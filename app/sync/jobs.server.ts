@@ -37,6 +37,10 @@ export function publicError(error: unknown): string {
     : "Unexpected sync error. Check connection and review the job before retrying.";
 }
 export function assertShop(shop: string): void {
+  if (process.env.VERCEL && process.env.VERCEL_ENV !== "production")
+    throw new SyncError(
+      "Production inventory connections are unavailable in preview deployments.",
+    );
   if (!process.env.ALLOWED_SHOP || shop !== process.env.ALLOWED_SHOP)
     throw new SyncError(
       "This app is configured for a different Shopify store.",
