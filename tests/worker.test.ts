@@ -2,7 +2,8 @@ import { expect, test, vi } from "vitest";
 import { fakeShopify } from "./shopify-fake";
 import { activate, fakeOdoo, shop } from "./fixtures";
 import db from "../app/db.server";
-import { runSyncCycle } from "../app/sync/worker.server";
+import { runSyncCycle, startSyncWorker } from "../app/sync/worker.server";
+import { workerOwner } from "../app/sync/jobs.server";
 vi.mock("node:dns/promises", () => ({
   lookup: async () => [{ address: "8.8.8.8", family: 4 }],
 }));
@@ -46,21 +47,28 @@ test("another worker lease prevents mutations", async () => {
   expect(state.creates).toBe(0);
 });
 
-test("lease-release database failure cannot permanently freeze the next invocation", async () => {
-  fakeShopify();
-  const { state } = fakeOdoo();
-  await activate();
-  if (!process.env.DATABASE_URL?.endsWith("/.tmp/test.sqlite"))
-    throw new Error("Disposable test database required.");
-  await db.$executeRawUnsafe('DROP TABLE "WorkerLease"');
+test("worker renews its online heartbeat while waiting for the next sync cycle", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  let stop: (() => Promise<void>) | undefined;
+  const where = { id: `worker:${workerOwner}` };
   try {
-    await expect(runSyncCycle(new Date())).rejects.toThrow();
+    stop = await startSyncWorker();
+    const initial = await db.workerLease.findUniqueOrThrow({ where });
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(async () => {
+      const renewed = await db.workerLease.findUniqueOrThrow({ where });
+      expect(renewed.expiresAt.getTime()).toBeGreaterThan(
+        initial.expiresAt.getTime(),
+      );
+    });
+    expect(
+      (
+        await db.workerLease.findUniqueOrThrow({ where: { id: "sync" } })
+      ).expiresAt.getTime(),
+    ).toBe(0);
   } finally {
-    await db.$executeRawUnsafe(
-      'CREATE TABLE "WorkerLease" ("id" TEXT NOT NULL PRIMARY KEY, "owner" TEXT NOT NULL, "expiresAt" DATETIME NOT NULL)',
-    );
+    await stop?.();
+    vi.useRealTimers();
   }
-  await runSyncCycle(new Date());
-  expect(state.creates).toBe(1);
-  expect(state.stock).toBe(8);
+  expect(await db.workerLease.findUnique({ where })).toBeNull();
 });

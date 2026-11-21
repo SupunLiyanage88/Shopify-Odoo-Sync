@@ -91,7 +91,7 @@ export async function activate() {
       enabled: true,
       publishing: true,
       mapping,
-      activatedAt: new Date(Date.now() - 10000),
+      activatedAt: new Date(paid.paidAt.getTime() - 10000),
       checkedAt: new Date(),
       previewAt: new Date(),
     },

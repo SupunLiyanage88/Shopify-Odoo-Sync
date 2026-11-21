@@ -13,27 +13,32 @@ Use Node 22.18 or newer supported by the template. Copy `.env.example` to `.env`
 
 1. Supply the existing Shopify application's secret, Odoo API key, and a public HTTPS app URL (Shopify CLI provides a development tunnel).
 2. In Odoo, create a dedicated integration user with inventory permissions and a JSON-2 API key. Use `https://timyinc.odoo.com`, without the browser `/odoo` suffix. Add `ODOO_DATABASE` if your deployment requires the database header.
-3. Run `npm install`, then `npm run setup`.
-4. For a development or Plus sandbox store only, run `npm run dev -- --store <dev-store>.myshopify.com`; set `ALLOWED_SHOP` to that isolated store first. For the live store `aea082-3.myshopify.com`, follow the hosting and installation steps below. Retain the existing `odoo-sync` client ID in `shopify.app.toml`.
-5. Run `npm run worker` in a second terminal using the same `.env` and SQLite file.
-6. Open the app in Shopify, test the connection, select the Odoo warehouse and Shopify location, review the quantity preview, and enable paid-order processing for testing.
+3. Set `DATABASE_URL` and `DIRECT_URL` in `.env` using the connection details from **Connect** in your Supabase project. Keep `?schema=timyinc_connector&sslmode=require` on both URLs and URL-encode special characters in the password. Use the direct connection for both when your host supports IPv6. On an IPv4-only host, use the Supabase **Session pooler** connection on port 5432 for both.
+4. Run `npm install`, then `npm run setup`.
+5. For a development or Plus sandbox store only, run `npm run dev -- --store <dev-store>.myshopify.com` after setting `ALLOWED_SHOP` to that isolated store. For the live store `aea082-3.myshopify.com`, follow the hosting and installation steps below. Retain the existing `odoo-sync` client ID in `shopify.app.toml`.
+6. Run `npm run worker` in a second terminal using the same Supabase database as the app.
+7. Open the app in Shopify, test the connection, select the Odoo warehouse and Shopify location, review the quantity preview, and enable paid-order processing for testing.
 
 `LIVE_TEST_CONFIRMED=false` initially prevents reverse publication. Set it to `true` only for the approved isolated test store/location, or after the complete live test below passes for production. The app also requires explicit publishing activation and initial-stock acknowledgement. Initial Odoo stock must already account for historical paid orders; historical sales are not imported.
 
-On Windows, run `npm run setup` only with this app and its worker stopped: it regenerates Prisma's client engine, which cannot be replaced while loaded. Normal dev startup runs only `npm run db:migrate`, so restarting the app while its worker is running is supported. After a Prisma schema or dependency change, stop both processes and rerun setup before starting them again. Tests also reuse the generated client; run setup once after installation or schema changes.
+On Windows, stop the app and worker before running `npm run setup` so neither process holds the Prisma engine open. Normal dev startup runs only `npm run db:migrate`.
+
+If Prisma reports a timeout acquiring its advisory lock through the session pooler, first check for a concurrent migration. If the pooler continues to hold the lock, set `PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1` in that environment and run migrations from one process at a time.
 
 ## Verification
 
-`npm test` automatically prepares a separate disposable SQLite database. From PowerShell:
+Tests use the `timyinc_connector_test` schema on a local PostgreSQL server. Start a local server and set `TEST_DATABASE_URL` to a database whose user can create schemas. From PowerShell, with your local credentials:
 
 ```powershell
+$env:TEST_DATABASE_URL = 'postgresql://postgres:LOCAL_PASSWORD@127.0.0.1:5432/postgres'
+npx prisma generate
 npm test
 npm run typecheck
 npm run lint
 npm run build
 ```
 
-Tests reset only their disposable tables; they do not use the application database configured in `.env`.
+Tests migrate and reset tables in the local test schema.
 
 ## Approved live test before production
 
@@ -58,7 +63,7 @@ After obtaining a public HTTPS hosting URL, set `SHOPIFY_APP_URL` to that origin
 
 Once the server is running, install from the app's Home → Installs → Install app if it belongs to your store organization. For a Partner-organization app, select Custom distribution and generate an install link for `aea082-3.myshopify.com`. Open that link as the store owner and approve installation, then open `odoo-sync` in Shopify Apps. See [Shopify's installation guidance](https://shopify.dev/docs/apps/launch/distribution/select-distribution-method).
 
-Run the web server and exactly one worker on an always-on HTTPS host with a persistent SQLite volume. Use `npm run build`, `npm run setup`, `npm start`, and `npm run worker`. Keep secrets in the hosting environment; secure and back up the database, which contains OAuth tokens and job records. Shopify app configuration deployment is separate from hosting the server.
+Run the web server and exactly one worker on an always-on HTTPS host with both Supabase URLs in the hosting environment. Use `npm run build`, `npm run setup`, `npm start`, and `npm run worker`. Back up the Supabase database, which contains OAuth tokens and job records. Shopify app configuration deployment is separate from hosting the server.
 
 The worker uses a durable lease and renews it while processing. Jobs are acknowledged after database persistence, not after Odoo processing. Transient safe reads retry with bounded backoff; uncertain writes are reconciled or require review. A deterministic Odoo origin helps recovery but is not an Odoo uniqueness constraint.
 
