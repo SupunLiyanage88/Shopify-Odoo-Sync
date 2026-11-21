@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
-const env = {
-  ...process.env,
-  DATABASE_URL: `file:${resolve(".tmp/test.sqlite").replaceAll("\\", "/")}`,
-};
-for (const args of [
-  ["scripts/init-db.mjs"],
+import { testDatabaseUrl } from "./test-database.mjs";
+
+const url = testDatabaseUrl();
+execFileSync(
+  process.execPath,
   ["node_modules/prisma/build/index.js", "migrate", "deploy"],
-])
-  execFileSync(process.execPath, args, { env, stdio: "inherit" });
+  {
+    env: { ...process.env, DATABASE_URL: url, DIRECT_URL: url },
+    stdio: "inherit",
+  },
+);
