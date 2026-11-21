@@ -20,12 +20,25 @@ export default function App() {
   return (
     <main className={styles.index}>
       <div className={styles.content}>
-        <p className={styles.eyebrow}>Inventory connector</p>
-        <h1 className={styles.heading}>Shopify ↔ Odoo inventory sync</h1>
-        <p className={styles.text}>
-          Record paid orders in Odoo and keep Shopify available stock in sync.
-        </p>
+        <div className={styles.intro}>
+          <h1 className={styles.heading}>Shopify ↔ Odoo inventory sync</h1>
+          <p className={styles.text}>
+            Track paid orders, Odoo deliveries, and available stock in one
+            place.
+          </p>
+          <dl className={styles.flow}>
+            <div>
+              <dt>Shopify → Odoo</dt>
+              <dd>Record deliveries for paid orders</dd>
+            </div>
+            <div>
+              <dt>Odoo → Shopify</dt>
+              <dd>Publish available stock</dd>
+            </div>
+          </dl>
+        </div>
         <div className={styles.card}>
+          <h2>Connect your store</h2>
           <Form className={styles.form} method="post" action="/auth/login">
             <label className={styles.label} htmlFor="shop">
               <span>Shop domain</span>
@@ -46,23 +59,10 @@ export default function App() {
               </span>
             </label>
             <button className={styles.button} type="submit" disabled={busy}>
-              {busy ? "Connecting…" : "Connect your store"}
+              {busy ? "Connecting…" : "Continue to Shopify"}
             </button>
           </Form>
         </div>
-        <ul className={styles.list}>
-          <li>
-            <strong>Existing products.</strong> Match SKUs to Odoo Internal
-            References.
-          </li>
-          <li>
-            <strong>Traceable deliveries.</strong> Deduct each paid order once.
-          </li>
-          <li>
-            <strong>Manual control.</strong> Review failed syncs and stock
-            corrections.
-          </li>
-        </ul>
       </div>
     </main>
   );

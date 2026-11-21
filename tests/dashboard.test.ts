@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
-import Dashboard from "../app/routes/app._index";
+import Dashboard, { type loader } from "../app/routes/app._index";
 
 const state = vi.hoisted(() => ({
   data: {
@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({
     warehouses: [{ warehouseId: 1, name: "Main warehouse" }],
     locations: [{ id: "location-1", name: "Main location" }],
     preview: [],
-    jobs: [],
+    jobs: [] as Awaited<ReturnType<typeof loader>>["jobs"],
     holds: [],
     publishes: [],
     connectionError: null,
@@ -44,12 +44,53 @@ beforeEach(() => {
   state.pending = false;
   state.data.settings.previewAt = undefined;
   state.data.settings.heartbeat = undefined;
+  state.data.jobs = [];
 });
 
 test("the overview includes an accessible live sync activity indicator", () => {
   const html = renderToStaticMarkup(createElement(Dashboard));
   expect(html).toContain('aria-label="Sync activity"');
   expect(html).toContain("Checking worker status");
+});
+
+test("paid order details show captured balances and preserve missing history", () => {
+  const order = {
+    id: "job-101",
+    paidAt: "2026-11-21T10:00:00Z",
+    orderId: "101",
+    locationId: "gid://shopify/Location/1",
+    warehouseId: 1,
+    status: "synced",
+    deliveryName: "WH/OUT/101",
+    error: null,
+    lines: [
+      {
+        name: "Demo product",
+        variantId: "gid://shopify/ProductVariant/9",
+        sku: "SKU-1",
+        quantity: 2,
+        inventoryTracked: true,
+      },
+    ],
+    inventoryAfter: {
+      capturedAt: "2026-11-21T10:01:00Z",
+      shopify: { "gid://shopify/ProductVariant/9": 0 },
+      odoo: { "SKU-1": 8 },
+    },
+  };
+  state.data.jobs = [
+    order,
+    { ...order, id: "job-100", orderId: "100", inventoryAfter: null },
+  ];
+  const html = renderToStaticMarkup(createElement(Dashboard));
+  expect(html).toContain("Demo product");
+  expect(html).toContain("SKU SKU-1");
+  expect(html).toContain("Odoo delivery WH/OUT/101");
+  expect(html).toContain("<dt>Odoo stock moved</dt><dd>−2</dd>");
+  expect(html).toContain("<dt>Shopify available</dt><dd>0</dd>");
+  expect(html).toContain("<dt>Odoo free stock</dt><dd>8</dd>");
+  expect(html).toContain("No post-delivery stock snapshot available.");
+  expect(html).toContain("<dt>Shopify available</dt><dd>Unavailable</dd>");
 });
 
 test("activation remains unavailable until stock has been previewed", () => {

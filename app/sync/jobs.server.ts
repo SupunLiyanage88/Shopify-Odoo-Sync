@@ -8,9 +8,15 @@ export type PaidOrder = {
   lines: {
     variantId: string;
     sku: string | null;
+    name?: string;
     quantity: number;
     inventoryTracked: boolean;
   }[];
+};
+export type PaidOrderInventory = {
+  capturedAt: string;
+  shopify: Record<string, number>;
+  odoo: Record<string, number>;
 };
 export type Mapping = {
   warehouseId: number;
@@ -142,6 +148,7 @@ export async function enqueuePaidOrder(
 type WebhookLine = {
   variant_id?: unknown;
   sku?: unknown;
+  name?: unknown;
   quantity?: unknown;
   variant_inventory_management?: unknown;
   gift_card?: unknown;
@@ -219,6 +226,7 @@ export async function handleOrderEvent(
           ? `gid://shopify/ProductVariant/${numericId(l.variant_id)}`
           : "",
         sku: typeof l.sku === "string" ? l.sku : null,
+        ...(typeof l.name === "string" && l.name ? { name: l.name } : {}),
         quantity: l.quantity,
         inventoryTracked: tracked,
       };
