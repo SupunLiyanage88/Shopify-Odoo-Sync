@@ -56,7 +56,11 @@ function formatTime(value: string) {
 }
 
 export async function loader({ request }: LoaderFunctionArgs) {
+  const started = performance.now();
   const { session } = await authenticate.admin(request);
+  console.info("[dashboard] Authenticated", {
+    elapsedMs: Math.round(performance.now() - started),
+  });
   const shop = session.shop;
   assertShop(shop);
   const settings = await db.syncSettings.upsert({
@@ -64,20 +68,35 @@ export async function loader({ request }: LoaderFunctionArgs) {
     create: { shop },
     update: {},
   });
+  console.info("[dashboard] Settings loaded", {
+    elapsedMs: Math.round(performance.now() - started),
+  });
   let warehouses: Warehouse[] = [],
     locations: { id: string; name: string; isActive: boolean }[] = [],
     preview: Awaited<ReturnType<typeof inventoryPreview>> = [],
     connectionError: string | null = null;
   try {
     if (settings.checkedAt) {
+      console.info("[dashboard] Checking Odoo connection");
       warehouses = await checkOdooConnection();
+      console.info("[dashboard] Loading Shopify locations", {
+        elapsedMs: Math.round(performance.now() - started),
+      });
       locations = await loadLocations(shop);
     }
-    if (settings.previewAt && settings.mapping)
+    if (settings.previewAt && settings.mapping) {
+      console.info("[dashboard] Loading inventory preview", {
+        elapsedMs: Math.round(performance.now() - started),
+      });
       preview = await inventoryPreview(shop);
+    }
   } catch (error) {
     connectionError = publicError(error);
   }
+  console.info("[dashboard] Loading activity", {
+    elapsedMs: Math.round(performance.now() - started),
+    connectionError,
+  });
   const recentJobs = await db.syncJob.findMany({
     where: { shop },
     orderBy: { paidAt: "desc" },
@@ -121,6 +140,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
       status: true,
       error: true,
     },
+  });
+  console.info("[dashboard] Complete", {
+    elapsedMs: Math.round(performance.now() - started),
   });
   return {
     shop,

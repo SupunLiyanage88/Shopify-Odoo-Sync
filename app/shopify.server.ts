@@ -22,9 +22,13 @@ const shopify = shopifyApp({
   distribution: AppDistribution.SingleMerchant,
   hooks: {
     afterAuth: async ({ session }) => {
+      const started = performance.now();
       assertShop(session.shop);
       const settings = await prisma.syncSettings.findUnique({
         where: { shop: session.shop },
+      });
+      console.info("[afterAuth] Settings loaded", {
+        elapsedMs: Math.round(performance.now() - started),
       });
       if (!settings)
         await prisma.syncSettings.create({ data: { shop: session.shop } });
@@ -39,6 +43,9 @@ const shopify = shopifyApp({
             previewAt: null,
           },
         });
+      console.info("[afterAuth] Complete", {
+        elapsedMs: Math.round(performance.now() - started),
+      });
     },
   },
   future: {
