@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
-import Dashboard, { type loader } from "../app/routes/app._index";
+import Dashboard, { type action, type loader } from "../app/routes/app._index";
 
 const state = vi.hoisted(() => ({
   data: {
@@ -17,7 +17,6 @@ const state = vi.hoisted(() => ({
     },
     warehouses: [{ warehouseId: 1, name: "Main warehouse" }],
     locations: [{ id: "location-1", name: "Main location" }],
-    preview: [],
     jobs: [] as Awaited<ReturnType<typeof loader>>["jobs"],
     holds: [],
     publishes: [],
@@ -26,6 +25,7 @@ const state = vi.hoisted(() => ({
     odooConfigured: true,
   },
   pending: false,
+  actionData: undefined as Awaited<ReturnType<typeof action>> | undefined,
 }));
 
 vi.mock("../app/shopify.server", () => ({ authenticate: {} }));
@@ -33,6 +33,7 @@ vi.mock("react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-router")>()),
   useLoaderData: () => state.data,
   useFetcher: () => ({
+    data: state.actionData,
     state: state.pending ? "submitting" : "idle",
     formData: state.pending ? new Map([["intent", "preview"]]) : undefined,
     Form: "form",
@@ -41,10 +42,30 @@ vi.mock("react-router", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  state.actionData = undefined;
   state.pending = false;
   state.data.settings.previewAt = undefined;
   state.data.settings.heartbeat = undefined;
   state.data.jobs = [];
+});
+
+test("the stock preview displays the balances returned by the check action", () => {
+  state.actionData = {
+    message: "Stock preview checked.",
+    error: false,
+    preview: [
+      {
+        variantId: "variant-1",
+        sku: "CHECKED-SKU",
+        shopify: 3,
+        odoo: 7,
+        error: null,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(Dashboard));
+  expect(html).toContain("CHECKED-SKU");
+  expect(html).toContain('aria-label="Stock preview"');
 });
 
 test("the overview includes an accessible live sync activity indicator", () => {

@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { fakeShopify } from "./shopify-fake";
-import { activate, shop, mapping } from "./fixtures";
+import { activate, shop, mapping, fakeOdoo } from "./fixtures";
 import db from "../app/db.server";
 import { applySettingsAction } from "../app/sync/settings.server";
 const form = (values: Record<string, string>) => {
@@ -8,6 +8,16 @@ const form = (values: Record<string, string>) => {
   for (const [k, v] of Object.entries(values)) f.set(k, v);
   return f;
 };
+
+test("checking stock returns the scanned balances for display without another scan", async () => {
+  fakeShopify();
+  fakeOdoo();
+  await activate();
+  const result = await applySettingsAction(shop, form({ intent: "preview" }));
+  expect(result).toMatchObject({
+    preview: [expect.objectContaining({ sku: "SKU-1", odoo: 10, error: null })],
+  });
+});
 test("publishing requires live test acknowledgement and verified preview", async () => {
   await activate();
   vi.stubEnv("LIVE_TEST_CONFIRMED", "false");

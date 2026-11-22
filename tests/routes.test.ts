@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../app/shopify.server";
 import db from "../app/db.server";
+import * as shopifySync from "../app/sync/shopify.server";
 import { action } from "../app/routes/webhooks.orders";
 import { action as uninstall } from "../app/routes/webhooks.app.uninstalled";
 import { activate, shop, fakeOdoo } from "./fixtures";
@@ -47,6 +48,24 @@ test("setup loader shows safe status without returning credentials", async () =>
   expect(result).toMatchObject({ settings: { enabled: true } });
   expect(JSON.stringify(result)).not.toContain("private-odoo-key");
   expect(JSON.stringify(result)).not.toContain("private-shopify-secret");
+});
+
+test("opening a configured dashboard does not scan live inventory", async () => {
+  fakeShopify();
+  fakeOdoo();
+  await activate();
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  const preview = vi
+    .spyOn(shopifySync, "inventoryPreview")
+    .mockResolvedValue([]);
+  await appLoader({
+    request: new Request("https://app.example.com/app"),
+    params: {},
+    context: {},
+  } as LoaderFunctionArgs);
+  expect(preview).not.toHaveBeenCalled();
 });
 test("unauthenticated setup mutation cannot enable sync", async () => {
   vi.mocked(authenticate.admin).mockRejectedValue(

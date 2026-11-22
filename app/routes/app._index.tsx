@@ -16,7 +16,7 @@ import {
   type PaidOrderInventory,
 } from "../sync/jobs.server";
 import { checkOdooConnection, type Warehouse } from "../sync/odoo.server";
-import { inventoryPreview, loadLocations } from "../sync/shopify.server";
+import { loadLocations } from "../sync/shopify.server";
 import { applySettingsAction } from "../sync/settings.server";
 import styles from "../styles/dashboard.module.css";
 import SyncActivity from "../components/sync-activity";
@@ -73,7 +73,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
   });
   let warehouses: Warehouse[] = [],
     locations: { id: string; name: string; isActive: boolean }[] = [],
-    preview: Awaited<ReturnType<typeof inventoryPreview>> = [],
     connectionError: string | null = null;
   try {
     if (settings.checkedAt) {
@@ -83,12 +82,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
         elapsedMs: Math.round(performance.now() - started),
       });
       locations = await loadLocations(shop);
-    }
-    if (settings.previewAt && settings.mapping) {
-      console.info("[dashboard] Loading inventory preview", {
-        elapsedMs: Math.round(performance.now() - started),
-      });
-      preview = await inventoryPreview(shop);
     }
   } catch (error) {
     connectionError = publicError(error);
@@ -157,7 +150,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
     },
     warehouses,
     locations,
-    preview,
     connectionError,
     jobs,
     holds,
@@ -183,6 +175,10 @@ export async function action({ request }: ActionFunctionArgs) {
 export default function Index() {
   const data = useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
+  const preview =
+    fetcher.data && "preview" in fetcher.data
+      ? (fetcher.data.preview ?? [])
+      : [];
   const revalidator = useRevalidator();
   const busy = fetcher.state !== "idle";
   const mapping = data.settings.mapping;
@@ -683,7 +679,7 @@ export default function Index() {
                 Check SKU matches and preview stock
               </s-button>
             </fetcher.Form>
-            {data.preview.length ? (
+            {preview.length ? (
               <div
                 className={styles.tableScroll}
                 role="region"
@@ -704,7 +700,7 @@ export default function Index() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.preview.map((row) => (
+                    {preview.map((row) => (
                       <tr key={row.variantId}>
                         <th scope="row">{row.sku || "Missing SKU"}</th>
                         <td className={styles.number}>{row.shopify}</td>

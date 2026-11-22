@@ -15,7 +15,10 @@ import {
 export async function applySettingsAction(
   shop: string,
   form: FormData,
-): Promise<{ message: string }> {
+): Promise<{
+  message: string;
+  preview?: Awaited<ReturnType<typeof inventoryPreview>>;
+}> {
   assertShop(shop);
   const settings = await db.syncSettings.upsert({
     where: { shop },
@@ -87,6 +90,7 @@ export async function applySettingsAction(
     return {
       message:
         "Stock preview checked. Products with errors remain blocked; review matches and initial balances before enabling.",
+      preview: rows,
     };
   }
   if (intent === "enable") {
