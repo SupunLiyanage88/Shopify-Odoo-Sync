@@ -6,6 +6,7 @@ import {
   type PaidOrder,
 } from "./jobs.server";
 import { checkOdooConnection } from "./odoo.server";
+import { pricePreview, readPriceShop } from "./prices.server";
 import {
   inventoryPreview,
   loadLocations,
@@ -18,6 +19,7 @@ export async function applySettingsAction(
 ): Promise<{
   message: string;
   preview?: Awaited<ReturnType<typeof inventoryPreview>>;
+  pricePreview?: Awaited<ReturnType<typeof pricePreview>>;
   warehouses?: Awaited<ReturnType<typeof checkOdooConnection>>;
   locations?: Awaited<ReturnType<typeof loadLocations>>;
 }> {
@@ -76,6 +78,10 @@ export async function applySettingsAction(
         checkedAt: new Date(),
         previewAt: null,
         publishing: false,
+        pricePublishing: false,
+        pricePreviewAt: null,
+        priceUpdatedAt: null,
+        priceError: null,
       },
     });
     return {
@@ -133,9 +139,76 @@ export async function applySettingsAction(
   if (intent === "disable") {
     await db.syncSettings.update({
       where: { shop },
-      data: { enabled: false, publishing: false },
+      data: {
+        enabled: false,
+        publishing: false,
+        pricePublishing: false,
+        pricePreviewAt: null,
+        priceError: null,
+      },
     });
-    return { message: "Both sync directions disabled." };
+    return {
+      message:
+        "Paid-order processing, inventory publishing, and price sync disabled.",
+    };
+  }
+  if (intent === "disablePrices") {
+    await db.syncSettings.update({
+      where: { shop },
+      data: { pricePublishing: false, pricePreviewAt: null, priceError: null },
+    });
+    return { message: "Price sync disabled." };
+  }
+  if (intent === "previewPrices" || intent === "enablePrices") {
+    if (!settings.installed || !settings.enabled || !settings.checkedAt)
+      throw new SyncError(
+        "Enable sync and verify connections before setting up price sync.",
+      );
+    const mapping = parseMapping(settings.mapping);
+    const reviewedSettings = {
+      shop,
+      installed: true,
+      enabled: true,
+      checkedAt: settings.checkedAt,
+      pricePreviewAt: settings.pricePreviewAt,
+    };
+    if (intent === "previewPrices") {
+      const currency = await readPriceShop(shop);
+      const rows = await pricePreview(shop, mapping, currency);
+      const eligible = rows.some((row) => row.error === null);
+      const saved = await db.syncSettings.updateMany({
+        where: reviewedSettings,
+        data: { pricePreviewAt: eligible ? new Date() : null },
+      });
+      if (!saved.count)
+        throw new SyncError(
+          "Sync settings changed. Run the price preview again.",
+        );
+      return {
+        message: eligible
+          ? "Review the proposed Shopify prices before enabling price sync."
+          : "No eligible Shopify variants found. Review the matching results.",
+        pricePreview: rows,
+      };
+    }
+    if (!settings.pricePreviewAt)
+      throw new SyncError(
+        "Review a price preview with at least one eligible SKU before enabling.",
+      );
+    if (form.get("acknowledge") !== "yes")
+      throw new SyncError(
+        "Acknowledge how Odoo Sales Prices will be applied to Shopify.",
+      );
+    await readPriceShop(shop, true);
+    const enabled = await db.syncSettings.updateMany({
+      where: reviewedSettings,
+      data: { pricePublishing: true, priceError: null },
+    });
+    if (!enabled.count)
+      throw new SyncError(
+        "Sync settings changed. Run the price preview again.",
+      );
+    return { message: "Automatic Odoo → Shopify price sync enabled." };
   }
   if (intent === "retryJob") {
     const job = await db.syncJob.findFirst({

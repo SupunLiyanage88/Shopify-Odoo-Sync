@@ -243,6 +243,54 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
   return result;
 }
 
+export async function readSalesPriceCurrency(mapping: Mapping) {
+  const context = { allowed_company_ids: [mapping.companyId] };
+  const [company] = await odooCall<{ id: number; currency_id: Relation }[]>(
+    "res.company",
+    "read",
+    { ids: [mapping.companyId], fields: ["currency_id"], context },
+  );
+  if (company?.id !== mapping.companyId || !company.currency_id)
+    throw new SyncError("Could not verify the Odoo company currency.");
+  const id = relationId(company.currency_id);
+  const [currency] = await odooCall<{ id: number; name: string }[]>(
+    "res.currency",
+    "read",
+    { ids: [id], fields: ["name"], context },
+  );
+  if (currency?.id !== id || !/^[A-Z]{3}$/.test(currency.name))
+    throw new SyncError("Could not verify the Odoo Sales Price currency.");
+  return currency;
+}
+
+export async function readSalesPrices(skus: string[], mapping: Mapping) {
+  return odooCall<
+    {
+      default_code: string;
+      active: boolean;
+      company_id: Relation;
+      currency_id: Relation;
+      lst_price: number;
+    }[]
+  >("product.product", "search_read", {
+    domain: [
+      ["default_code", "in", skus],
+      ["active", "=", true],
+      "|",
+      ["company_id", "=", mapping.companyId],
+      ["company_id", "=", false],
+    ],
+    fields: [
+      "default_code",
+      "active",
+      "company_id",
+      "currency_id",
+      "lst_price",
+    ],
+    context: { allowed_company_ids: [mapping.companyId] },
+  });
+}
+
 export async function resolveProducts(
   skus: string[],
   mapping: Mapping,

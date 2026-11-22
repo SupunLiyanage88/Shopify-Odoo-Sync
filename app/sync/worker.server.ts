@@ -2,6 +2,7 @@ import db from "../db.server";
 import { assertExecutionTime } from "./execution.server";
 import { assertShop, publicError, SyncError, workerOwner } from "./jobs.server";
 import { processOdooDelivery } from "./odoo.server";
+import { publishPrices } from "./prices.server";
 import { publishInventory, reconcileOrders } from "./shopify.server";
 let running = false;
 
@@ -68,6 +69,7 @@ export async function runSyncCycle(now: Date): Promise<void> {
           data: { error: publicError(error) },
         });
       }
+      if (settings.pricePublishing) await publishPrices(settings.shop);
     }
   } finally {
     if (renewal) clearInterval(renewal);

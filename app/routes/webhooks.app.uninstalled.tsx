@@ -7,7 +7,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   await db.$transaction(async (tx) => {
     await tx.syncSettings.updateMany({
       where: { shop },
-      data: { installed: false, enabled: false, publishing: false },
+      data: {
+        installed: false,
+        enabled: false,
+        publishing: false,
+        pricePublishing: false,
+        pricePreviewAt: null,
+        priceUpdatedAt: null,
+        priceError: null,
+      },
     });
     await tx.session.deleteMany({ where: { shop } });
   });

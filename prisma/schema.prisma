@@ -19,6 +19,10 @@ model SyncSettings {
   installed Boolean @default(true)
   enabled Boolean @default(false)
   publishing Boolean @default(false)
+  pricePublishing Boolean @default(false)
+  pricePreviewAt DateTime?
+  priceUpdatedAt DateTime?
+  priceError String?
   mapping Json?
   activatedAt DateTime?
   checkpoint DateTime?

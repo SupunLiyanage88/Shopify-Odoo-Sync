@@ -126,6 +126,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
     settings: {
       enabled: settings.enabled,
       publishing: settings.publishing,
+      pricePublishing: settings.pricePublishing,
+      pricePreviewAt: settings.pricePreviewAt?.toISOString(),
+      priceUpdatedAt: settings.priceUpdatedAt?.toISOString(),
+      priceError: settings.priceError,
       checkedAt: settings.checkedAt?.toISOString(),
       previewAt: settings.previewAt?.toISOString(),
       heartbeat: settings.heartbeat?.toISOString(),
@@ -160,6 +164,10 @@ export default function Index() {
     fetcher.data && "preview" in fetcher.data
       ? (fetcher.data.preview ?? [])
       : [];
+  const pricePreview =
+    fetcher.data && "pricePreview" in fetcher.data
+      ? (fetcher.data.pricePreview ?? [])
+      : [];
   const connections =
     fetcher.data && "warehouses" in fetcher.data ? fetcher.data : undefined;
   const warehouses = connections?.warehouses ?? [];
@@ -170,6 +178,9 @@ export default function Index() {
   const pendingIntent = busy ? fetcher.formData?.get("intent") : null;
   const canEnable = Boolean(
     mapping && data.settings.checkedAt && data.settings.previewAt,
+  );
+  const canPreviewPrices = Boolean(
+    data.settings.enabled && mapping && data.settings.checkedAt,
   );
 
   // React 18 custom elements treat false boolean attributes as present; omit them.
@@ -188,13 +199,14 @@ export default function Index() {
           <div>
             <p className={styles.eyebrow}>{data.shop}</p>
             <h2>Shopify ↔ Odoo</h2>
-            <p>Track paid orders and stock across both systems.</p>
+            <p>Track paid orders, stock, and prices across both systems.</p>
           </div>
           <SyncActivity />
         </header>
-        <nav className={styles.quickNav} aria-label="Inventory sync sections">
+        <nav className={styles.quickNav} aria-label="Sync sections">
           <a href="#orders">Paid orders</a>
           <a href="#inventory">Inventory updates</a>
+          <a href="#prices">Price sync</a>
           <a href="#corrections">
             Corrections{data.holds.length ? ` (${data.holds.length})` : ""}
           </a>
@@ -772,8 +784,8 @@ export default function Index() {
               <div className={styles.pause}>
                 <h3>Pause syncing</h3>
                 <p className={styles.muted}>
-                  Stop paid-order processing and inventory publishing in both
-                  directions.
+                  Stop paid-order processing, inventory publishing, and price
+                  sync.
                 </p>
                 <fetcher.Form method="post">
                   <input type="hidden" name="intent" value="disable" />
@@ -787,13 +799,149 @@ export default function Index() {
                     }
                     loading={pendingIntent === "disable" || undefined}
                   >
-                    Disable both directions
+                    Disable all sync
                   </s-button>
                 </fetcher.Form>
               </div>
             </div>
           </div>
         </s-section>
+
+        <div id="prices">
+          <s-section heading="Price sync · Odoo → Shopify">
+            <div className={styles.stack}>
+              <div>
+                <span
+                  className={
+                    data.settings.pricePublishing
+                      ? styles.successBadge
+                      : styles.badge
+                  }
+                >
+                  {data.settings.pricePublishing ? "Enabled" : "Disabled"}
+                </span>
+              </div>
+              <p className={styles.muted}>
+                Copy Odoo Sales Prices to Shopify variants with matching SKUs.
+                Once enabled, Odoo prices replace manual Shopify base price
+                edits.
+              </p>
+              {data.settings.priceUpdatedAt && (
+                <p className={styles.muted}>
+                  Last confirmed update{" "}
+                  <time dateTime={data.settings.priceUpdatedAt}>
+                    {formatTime(data.settings.priceUpdatedAt)}
+                  </time>
+                </p>
+              )}
+              {data.settings.priceError && (
+                <p className={styles.errorText} role="alert">
+                  {data.settings.priceError}
+                </p>
+              )}
+              {!canPreviewPrices && (
+                <p className={styles.hint}>
+                  Set up and enable sync to preview prices.
+                </p>
+              )}
+              <fetcher.Form method="post">
+                <input type="hidden" name="intent" value="previewPrices" />
+                <s-button
+                  type="submit"
+                  disabled={!canPreviewPrices || busy || undefined}
+                  loading={pendingIntent === "previewPrices" || undefined}
+                >
+                  Preview price changes
+                </s-button>
+              </fetcher.Form>
+              {pricePreview.length > 0 && (
+                <div
+                  className={styles.tableScroll}
+                  role="region"
+                  aria-label="Price preview"
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Let keyboard users scroll the price table.
+                  tabIndex={0}
+                >
+                  <table className={styles.table}>
+                    <caption>
+                      Shopify base prices in {pricePreview[0].currency}
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">SKU</th>
+                        <th scope="col">Current Shopify price</th>
+                        <th scope="col">Proposed Shopify price</th>
+                        <th scope="col">Matching status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pricePreview.map((row) => (
+                        <tr key={row.variantId}>
+                          <th scope="row">{row.sku || "Missing SKU"}</th>
+                          <td className={styles.number}>{row.currentPrice}</td>
+                          <td className={styles.number}>
+                            {row.targetPrice ?? "—"}
+                          </td>
+                          <td>
+                            {row.error ? (
+                              <span className={styles.errorText}>
+                                {row.error}
+                              </span>
+                            ) : (
+                              "Ready"
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {data.settings.pricePublishing ? (
+                <fetcher.Form method="post">
+                  <input type="hidden" name="intent" value="disablePrices" />
+                  <s-button
+                    type="submit"
+                    disabled={busy || undefined}
+                    loading={pendingIntent === "disablePrices" || undefined}
+                  >
+                    Disable price sync
+                  </s-button>
+                </fetcher.Form>
+              ) : (
+                canPreviewPrices &&
+                data.settings.pricePreviewAt && (
+                  <fetcher.Form method="post" className={styles.stack}>
+                    <input type="hidden" name="intent" value="enablePrices" />
+                    <label className={styles.checkbox}>
+                      <input
+                        type="checkbox"
+                        name="acknowledge"
+                        value="yes"
+                        required
+                        disabled={busy}
+                      />
+                      <span>
+                        I reviewed the preview and confirmed Odoo and Shopify
+                        use the same tax-inclusive or tax-exclusive pricing.
+                      </span>
+                    </label>
+                    <div>
+                      <s-button
+                        type="submit"
+                        variant="primary"
+                        disabled={busy || undefined}
+                        loading={pendingIntent === "enablePrices" || undefined}
+                      >
+                        Enable price sync
+                      </s-button>
+                    </div>
+                  </fetcher.Form>
+                )
+              )}
+            </div>
+          </s-section>
+        </div>
       </div>
     </s-page>
   );

@@ -103,6 +103,7 @@ export function fakeOdoo() {
   vi.stubEnv("ODOO_API_KEY", "secret-key");
   const state = {
     stock: 10,
+    salesPrice: 23,
     reserved: 0,
     insufficient: false,
     tracking: "none" as string | false,
@@ -173,6 +174,10 @@ export function fakeOdoo() {
               { id: 3, usage: "internal", company_id: [1, "Company"] },
               { id: 4, usage: "customer", company_id: false },
             ];
+    else if (model === "res.company" && method === "read")
+      result = [{ id: 1, currency_id: [1, "USD"] }];
+    else if (model === "res.currency" && method === "read")
+      result = [{ id: 1, name: "USD" }];
     else if (model === "product.product" && method === "fields_get")
       result = {
         is_kits: { type: "boolean" },
@@ -204,6 +209,8 @@ export function fakeOdoo() {
         uom_id: [state.unit, "Units"],
         is_kits: state.kit,
         free_qty: state.stock - state.reserved,
+        lst_price: state.salesPrice,
+        currency_id: [1, "USD"],
       }));
     } else if (model === "stock.move" && method === "fields_get") {
       result = {
