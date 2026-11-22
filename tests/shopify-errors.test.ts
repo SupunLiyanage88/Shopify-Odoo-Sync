@@ -40,7 +40,7 @@ test("rejected tokens are identified without exposing response credentials", asy
 test("unknown errors keep credentials private and preserve retry behavior", async () => {
   admin.mockRejectedValue(new Error("secret-token"));
   await expect(loadLocations(shop)).rejects.toMatchObject({
-    message: "Shopify API connection failed; retry or review uncertain inventory writes.",
+    message: "Shopify API connection failed; retry or review uncertain writes.",
     transient: true,
   });
 });

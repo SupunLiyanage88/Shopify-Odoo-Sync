@@ -14,7 +14,7 @@ const shopify = shopifyApp({
   apiVersion: ApiVersion.October26,
   scopes: (
     process.env.SCOPES ||
-    "read_orders,read_products,read_inventory,write_inventory,read_locations,read_merchant_managed_fulfillment_orders"
+    "read_orders,read_products,write_products,read_inventory,write_inventory,read_locations,read_merchant_managed_fulfillment_orders"
   ).split(","),
   appUrl: process.env.SHOPIFY_APP_URL || "",
   authPathPrefix: "/auth",
@@ -39,6 +39,10 @@ const shopify = shopifyApp({
             installed: true,
             enabled: false,
             publishing: false,
+            pricePublishing: false,
+            pricePreviewAt: null,
+            priceUpdatedAt: null,
+            priceError: null,
             checkedAt: null,
             previewAt: null,
           },

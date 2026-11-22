@@ -71,16 +71,18 @@ const orderFields = `id updatedAt cancelledAt displayFinancialStatus refunds { i
 type OrderHeader = Pick<Order, "id" | "updatedAt">;
 type Allocation = NonNullable<Order["fulfillmentOrders"]>["nodes"][number];
 
-async function graphql<T>(
+export async function graphql<T>(
   shop: string,
   query: string,
   variables: Record<string, unknown> = {},
+  beforeSend?: () => Promise<void>,
 ): Promise<T> {
   assertExecutionTime();
   assertShop(shop);
   try {
     const { unauthenticated } = await import("../shopify.server");
     const { admin } = await unauthenticated.admin(shop);
+    if (beforeSend) await beforeSend();
     assertExecutionTime();
     const response = await admin.graphql(query, { variables });
     const result = (await response.json()) as { data?: T; errors?: unknown[] };
@@ -93,12 +95,12 @@ async function graphql<T>(
   } catch (error) {
     if (error instanceof SyncError) throw error;
     throw new SyncError(
-      "Shopify API connection failed; retry or review uncertain inventory writes.",
+      "Shopify API connection failed; retry or review uncertain writes.",
       true,
     );
   }
 }
-async function pages<T>(
+export async function pages<T>(
   shop: string,
   query: string,
   key: string,

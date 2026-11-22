@@ -5,6 +5,7 @@ Single-store embedded app for `aea082-3.myshopify.com` and Odoo 19 Online at `ht
 - Match existing Shopify variant SKUs to existing Odoo Internal References; no product creation.
 - Paid orders create one outgoing Odoo delivery, with persistent deduplication and restart recovery.
 - Publish Odoo available-to-sell stock to one Shopify location, retaining unpaid Shopify commitments.
+- Automatically publish Odoo variant Sales Price to matched Shopify variants after an operator previews and enables price sync.
 - Failed/ambiguous orders and refund/cancellation corrections require operator review. No automated Odoo returns.
 
 ## Local setup
@@ -19,11 +20,19 @@ Use Node 22.18 or newer supported by the template. Copy `.env.example` to `.env`
 6. Run `npm run worker` in a second terminal using the same Supabase database as the app.
 7. Open the app in Shopify, test the connection, select the Odoo warehouse and Shopify location, review the quantity preview, and enable paid-order processing for testing.
 
-`LIVE_TEST_CONFIRMED=false` initially prevents reverse publication. Set it to `true` only for the approved isolated test store/location, or after the complete live test below passes for production. The app also requires explicit publishing activation and initial-stock acknowledgement. Initial Odoo stock must already account for historical paid orders; historical sales are not imported.
+`LIVE_TEST_CONFIRMED=false` initially prevents inventory publishing. Set it to `true` only for the approved isolated test store/location, or after the complete live test below passes for production. The app also requires explicit inventory publishing activation and initial-stock acknowledgement. Initial Odoo stock must already account for historical paid orders; historical sales are not imported.
 
 On Windows, stop the app and worker before running `npm run setup` so neither process holds the Prisma engine open. Normal dev startup runs only `npm run db:migrate`.
 
 If Prisma reports a timeout acquiring its advisory lock through the session pooler, first check for a concurrent migration. If the pooler continues to hold the lock, set `PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1` in that environment and run migrations from one process at a time.
+
+## Enable price sync
+
+1. Apply the database migration and include `write_products` in any existing hosted `SCOPES` override. Deploy the Shopify app configuration and approve the updated product access in Shopify.
+2. With the connector enabled, open **Price sync** and select **Preview price changes**. Review the current and proposed prices and confirm both systems use the same tax convention.
+3. Select **Enable price sync**. Each scheduled cycle compares current Odoo Sales Prices with Shopify's base variant prices and writes differences. Use **Disable price sync** to turn off price publishing independently.
+
+Price sync uses exact SKU/Internal Reference matches and requires the same store and Odoo currency. Missing and duplicate SKU matches, gift cards, and non-positive Odoo prices are skipped. Manual Shopify base price edits are replaced on the next successful cycle.
 
 ## Verification
 
