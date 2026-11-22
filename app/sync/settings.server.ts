@@ -18,6 +18,8 @@ export async function applySettingsAction(
 ): Promise<{
   message: string;
   preview?: Awaited<ReturnType<typeof inventoryPreview>>;
+  warehouses?: Awaited<ReturnType<typeof checkOdooConnection>>;
+  locations?: Awaited<ReturnType<typeof loadLocations>>;
 }> {
   assertShop(shop);
   const settings = await db.syncSettings.upsert({
@@ -27,14 +29,18 @@ export async function applySettingsAction(
   });
   const intent = String(form.get("intent") || "");
   if (intent === "check") {
-    await checkOdooConnection();
-    await loadLocations(shop);
+    const [warehouses, locations] = await Promise.all([
+      checkOdooConnection(),
+      loadLocations(shop),
+    ]);
     await db.syncSettings.update({
       where: { shop },
       data: { checkedAt: new Date(), error: null },
     });
     return {
       message: "Connections verified. Select a warehouse and Shopify location.",
+      warehouses,
+      locations,
     };
   }
   if (intent === "saveMapping") {

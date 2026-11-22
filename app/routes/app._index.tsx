@@ -15,8 +15,6 @@ import {
   type PaidOrder,
   type PaidOrderInventory,
 } from "../sync/jobs.server";
-import { checkOdooConnection, type Warehouse } from "../sync/odoo.server";
-import { loadLocations } from "../sync/shopify.server";
 import { applySettingsAction } from "../sync/settings.server";
 import styles from "../styles/dashboard.module.css";
 import SyncActivity from "../components/sync-activity";
@@ -71,36 +69,43 @@ export async function loader({ request }: LoaderFunctionArgs) {
   console.info("[dashboard] Settings loaded", {
     elapsedMs: Math.round(performance.now() - started),
   });
-  let warehouses: Warehouse[] = [],
-    locations: { id: string; name: string; isActive: boolean }[] = [],
-    connectionError: string | null = null;
-  try {
-    if (settings.checkedAt) {
-      console.info("[dashboard] Checking Odoo connection");
-      warehouses = await checkOdooConnection();
-      console.info("[dashboard] Loading Shopify locations", {
-        elapsedMs: Math.round(performance.now() - started),
-      });
-      locations = await loadLocations(shop);
-    }
-  } catch (error) {
-    connectionError = publicError(error);
-  }
   console.info("[dashboard] Loading activity", {
     elapsedMs: Math.round(performance.now() - started),
-    connectionError,
   });
-  const recentJobs = await db.syncJob.findMany({
-    where: { shop },
-    orderBy: { paidAt: "desc" },
-    take: 25,
-    select: jobFields,
-  });
-  const unresolvedJobs = await db.syncJob.findMany({
-    where: { shop, status: { notIn: ["synced", "manual"] } },
-    orderBy: { paidAt: "desc" },
-    select: jobFields,
-  });
+  const [recentJobs, unresolvedJobs, holds, publishes] = await Promise.all([
+    db.syncJob.findMany({
+      where: { shop },
+      orderBy: { paidAt: "desc" },
+      take: 25,
+      select: jobFields,
+    }),
+    db.syncJob.findMany({
+      where: { shop, status: { notIn: ["synced", "manual"] } },
+      orderBy: { paidAt: "desc" },
+      select: jobFields,
+    }),
+    db.productReview.findMany({
+      where: { shop, clearedAt: null },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+      select: { id: true, orderId: true, sku: true, reason: true },
+    }),
+    db.inventoryPublish.findMany({
+      where: { shop },
+      orderBy: { createdAt: "desc" },
+      take: 25,
+      select: {
+        id: true,
+        inventoryItemId: true,
+        locationId: true,
+        createdAt: true,
+        expected: true,
+        target: true,
+        status: true,
+        error: true,
+      },
+    }),
+  ]);
   const unresolvedIds = new Set(unresolvedJobs.map((job) => job.id));
   const jobs = [
     ...unresolvedJobs,
@@ -113,27 +118,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
     locationId: (mapping as Mapping).locationId,
     warehouseId: (mapping as Mapping).warehouseId,
   }));
-  const holds = await db.productReview.findMany({
-    where: { shop, clearedAt: null },
-    orderBy: { createdAt: "asc" },
-    take: 100,
-    select: { id: true, orderId: true, sku: true, reason: true },
-  });
-  const publishes = await db.inventoryPublish.findMany({
-    where: { shop },
-    orderBy: { createdAt: "desc" },
-    take: 25,
-    select: {
-      id: true,
-      inventoryItemId: true,
-      locationId: true,
-      createdAt: true,
-      expected: true,
-      target: true,
-      status: true,
-      error: true,
-    },
-  });
   console.info("[dashboard] Complete", {
     elapsedMs: Math.round(performance.now() - started),
   });
@@ -148,9 +132,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
       error: settings.error,
       mapping: settings.mapping ? parseMapping(settings.mapping) : null,
     },
-    warehouses,
-    locations,
-    connectionError,
     jobs,
     holds,
     publishes: publishes.map((publish) => ({
@@ -179,6 +160,10 @@ export default function Index() {
     fetcher.data && "preview" in fetcher.data
       ? (fetcher.data.preview ?? [])
       : [];
+  const connections =
+    fetcher.data && "warehouses" in fetcher.data ? fetcher.data : undefined;
+  const warehouses = connections?.warehouses ?? [];
+  const locations = connections?.locations ?? [];
   const revalidator = useRevalidator();
   const busy = fetcher.state !== "idle";
   const mapping = data.settings.mapping;
@@ -271,11 +256,6 @@ export default function Index() {
             {data.settings.error}
           </p>
         )}
-        {data.connectionError && (
-          <p className={styles.error} role="alert">
-            {data.connectionError}
-          </p>
-        )}
         {fetcher.data && (
           <p
             className={fetcher.data.error ? styles.error : styles.notice}
@@ -352,12 +332,12 @@ export default function Index() {
                     )}
                     <p className={styles.hint}>
                       Shopify{" "}
-                      {data.locations.find(
+                      {locations.find(
                         (location) => location.id === job.locationId,
                       )?.name || `location #${job.locationId.split("/").pop()}`}
                       {" · "}
                       Odoo{" "}
-                      {data.warehouses.find(
+                      {warehouses.find(
                         (warehouse) =>
                           warehouse.warehouseId === job.warehouseId,
                       )?.name || `warehouse #${job.warehouseId}`}
@@ -473,9 +453,8 @@ export default function Index() {
                   </span>
                 </div>
                 <p className={styles.hint}>
-                  {data.locations.find(
-                    (location) => location.id === p.locationId,
-                  )?.name || `Location #${p.locationId.split("/").pop()}`}
+                  {locations.find((location) => location.id === p.locationId)
+                    ?.name || `Location #${p.locationId.split("/").pop()}`}
                   {" · "}
                   <time dateTime={p.createdAt}>{formatTime(p.createdAt)}</time>
                 </p>
@@ -606,11 +585,16 @@ export default function Index() {
                       defaultValue={mapping?.warehouseId || ""}
                       required
                       disabled={
-                        data.settings.enabled || busy || !data.warehouses.length
+                        data.settings.enabled || busy || !warehouses.length
                       }
                     >
                       <option value="">Select a warehouse</option>
-                      {data.warehouses.map((w) => (
+                      {!warehouses.length && mapping && (
+                        <option value={mapping.warehouseId}>
+                          Saved warehouse #{mapping.warehouseId}
+                        </option>
+                      )}
+                      {warehouses.map((w) => (
                         <option key={w.warehouseId} value={w.warehouseId}>
                           {w.name}
                         </option>
@@ -625,11 +609,16 @@ export default function Index() {
                       defaultValue={mapping?.locationId || ""}
                       required
                       disabled={
-                        data.settings.enabled || busy || !data.locations.length
+                        data.settings.enabled || busy || !locations.length
                       }
                     >
                       <option value="">Select a location</option>
-                      {data.locations.map((l) => (
+                      {!locations.length && mapping && (
+                        <option value={mapping.locationId}>
+                          Saved location {mapping.locationId}
+                        </option>
+                      )}
+                      {locations.map((l) => (
                         <option key={l.id} value={l.id}>
                           {l.name}
                         </option>
@@ -648,8 +637,8 @@ export default function Index() {
                     disabled={
                       data.settings.enabled ||
                       busy ||
-                      !data.warehouses.length ||
-                      !data.locations.length ||
+                      !warehouses.length ||
+                      !locations.length ||
                       undefined
                     }
                     loading={pendingIntent === "saveMapping" || undefined}

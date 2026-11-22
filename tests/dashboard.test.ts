@@ -15,12 +15,9 @@ const state = vi.hoisted(() => ({
       error: null,
       mapping: { warehouseId: 1, locationId: "location-1" },
     },
-    warehouses: [{ warehouseId: 1, name: "Main warehouse" }],
-    locations: [{ id: "location-1", name: "Main location" }],
     jobs: [] as Awaited<ReturnType<typeof loader>>["jobs"],
     holds: [],
     publishes: [],
-    connectionError: null,
     liveTestConfirmed: false,
     odooConfigured: true,
   },
@@ -66,6 +63,34 @@ test("the stock preview displays the balances returned by the check action", () 
   const html = renderToStaticMarkup(createElement(Dashboard));
   expect(html).toContain("CHECKED-SKU");
   expect(html).toContain('aria-label="Stock preview"');
+});
+
+test("connection results populate the warehouse and Shopify location choices", () => {
+  state.actionData = {
+    message: "Connections verified.",
+    error: false,
+    warehouses: [
+      {
+        warehouseId: 2,
+        companyId: 1,
+        operationId: 3,
+        sourceId: 4,
+        destinationId: 5,
+        locationId: "gid://shopify/Location/6",
+        name: "Verified warehouse",
+      },
+    ],
+    locations: [
+      {
+        id: "gid://shopify/Location/6",
+        name: "Verified location",
+        isActive: true,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(Dashboard));
+  expect(html).toContain("Verified warehouse");
+  expect(html).toContain("Verified location");
 });
 
 test("the overview includes an accessible live sync activity indicator", () => {

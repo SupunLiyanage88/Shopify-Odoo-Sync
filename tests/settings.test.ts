@@ -18,6 +18,17 @@ test("checking stock returns the scanned balances for display without another sc
     preview: [expect.objectContaining({ sku: "SKU-1", odoo: 10, error: null })],
   });
 });
+
+test("verifying connections returns the choices for the location form", async () => {
+  fakeShopify();
+  fakeOdoo();
+  await activate();
+  const result = await applySettingsAction(shop, form({ intent: "check" }));
+  expect(result).toMatchObject({
+    warehouses: [expect.objectContaining({ warehouseId: mapping.warehouseId })],
+    locations: [expect.objectContaining({ id: mapping.locationId })],
+  });
+});
 test("publishing requires live test acknowledgement and verified preview", async () => {
   await activate();
   vi.stubEnv("LIVE_TEST_CONFIRMED", "false");

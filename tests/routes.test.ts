@@ -4,6 +4,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../app/shopify.server";
 import db from "../app/db.server";
 import * as shopifySync from "../app/sync/shopify.server";
+import * as odooSync from "../app/sync/odoo.server";
 import { action } from "../app/routes/webhooks.orders";
 import { action as uninstall } from "../app/routes/webhooks.app.uninstalled";
 import { activate, shop, fakeOdoo } from "./fixtures";
@@ -50,7 +51,7 @@ test("setup loader shows safe status without returning credentials", async () =>
   expect(JSON.stringify(result)).not.toContain("private-shopify-secret");
 });
 
-test("opening a configured dashboard does not scan live inventory", async () => {
+test("opening a configured dashboard does not wait for external APIs", async () => {
   fakeShopify();
   fakeOdoo();
   await activate();
@@ -60,12 +61,20 @@ test("opening a configured dashboard does not scan live inventory", async () => 
   const preview = vi
     .spyOn(shopifySync, "inventoryPreview")
     .mockResolvedValue([]);
+  const warehouses = vi
+    .spyOn(odooSync, "checkOdooConnection")
+    .mockResolvedValue([]);
+  const locations = vi
+    .spyOn(shopifySync, "loadLocations")
+    .mockResolvedValue([]);
   await appLoader({
     request: new Request("https://app.example.com/app"),
     params: {},
     context: {},
   } as LoaderFunctionArgs);
   expect(preview).not.toHaveBeenCalled();
+  expect(warehouses).not.toHaveBeenCalled();
+  expect(locations).not.toHaveBeenCalled();
 });
 test("unauthenticated setup mutation cannot enable sync", async () => {
   vi.mocked(authenticate.admin).mockRejectedValue(
