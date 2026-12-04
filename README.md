@@ -13,7 +13,7 @@ Single-store embedded app for `example.myshopify.com` and Odoo 19 Online at `htt
 Use Node 22.18 or newer supported by the template. Copy `.env.example` to `.env`, then enter secrets locally. Do not share keys in chat or commit `.env`.
 
 1. Supply the existing Shopify application's secret, Odoo API key, and a public HTTPS app URL (Shopify CLI provides a development tunnel).
-2. In Odoo, create a dedicated integration user with inventory permissions and a JSON-2 API key. Use `https://timyinc.odoo.com`, without the browser `/odoo` suffix. Add `ODOO_DATABASE` if your deployment requires the database header.
+2. In Odoo, create a dedicated integration user with inventory permissions and a JSON-2 API key. Use `https://example.odoo.com`, without the browser `/odoo` suffix. Add `ODOO_DATABASE` if your deployment requires the database header.
 3. Set `DATABASE_URL` and `DIRECT_URL` in `.env` using the connection details from **Connect** in your Supabase project. Keep `?schema=timyinc_connector&sslmode=require` on both URLs and URL-encode special characters in the password. Use the direct connection for both when your host supports IPv6. On an IPv4-only host, use the Supabase **Session pooler** connection on port 5432 for both.
 4. Run `npm install`, then `npm run setup`.
 5. For a development or Plus sandbox store only, run `npm run dev -- --store <dev-store>.myshopify.com` after setting `ALLOWED_SHOP` to that isolated store. For the live store `aea082-3.myshopify.com`, follow the hosting and installation steps below. Retain the existing `odoo-sync` client ID in `shopify.app.toml`.
