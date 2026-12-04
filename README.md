@@ -1,6 +1,6 @@
 # Shopify → Odoo → Shopify inventory
 
-Single-store embedded app for `example.myshopify.com` and Odoo 19 Online at `https://timyinc.odoo.com`.
+Single-store embedded app for `example.myshopify.com` and Odoo 19 Online at `https://example.odoo.com`.
 
 - Match existing Shopify variant SKUs to existing Odoo Internal References; no product creation.
 - Paid orders create one outgoing Odoo delivery, with persistent deduplication and restart recovery.
