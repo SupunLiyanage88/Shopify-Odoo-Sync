@@ -16,7 +16,7 @@ Use Node 22.18 or newer supported by the template. Copy `.env.example` to `.env`
 2. In Odoo, create a dedicated integration user with inventory permissions and a JSON-2 API key. Use `https://example.odoo.com`, without the browser `/odoo` suffix. Add `ODOO_DATABASE` if your deployment requires the database header.
 3. Set `DATABASE_URL` and `DIRECT_URL` in `.env` using the connection details from **Connect** in your Supabase project. Keep `?schema=timyinc_connector&sslmode=require` on both URLs and URL-encode special characters in the password. Use the direct connection for both when your host supports IPv6. On an IPv4-only host, use the Supabase **Session pooler** connection on port 5432 for both.
 4. Run `npm install`, then `npm run setup`.
-5. For a development or Plus sandbox store only, run `npm run dev -- --store <dev-store>.myshopify.com` after setting `ALLOWED_SHOP` to that isolated store. For the live store `aea082-3.myshopify.com`, follow the hosting and installation steps below. Retain the existing `odoo-sync` client ID in `shopify.app.toml`.
+5. For a development or Plus sandbox store only, run `npm run dev -- --store <dev-store>.myshopify.com` after setting `ALLOWED_SHOP` to that isolated store. For the live store `example.myshopify.com`, follow the hosting and installation steps below. Retain the existing `odoo-sync` client ID in `shopify.app.toml`.
 6. Run `npm run worker` in a second terminal using the same Supabase database as the app.
 7. Open the app in Shopify, test the connection, select the Odoo warehouse and Shopify location, review the quantity preview, and enable paid-order processing for testing.
 
@@ -72,7 +72,7 @@ Open the existing `odoo-sync` app in the [Shopify Dev Dashboard](https://dev.sho
 
 After obtaining a public HTTPS hosting URL, set `SHOPIFY_APP_URL` to that origin, `application_url` in `shopify.app.toml` to the same origin, and `[auth].redirect_urls` to `["https://YOUR-HOST/auth/callback"]` with your actual host. Run `npm run deploy` to release Shopify configuration/scopes/webhooks; this does not upload or host the Node application.
 
-Once the server is running, install from the app's Home → Installs → Install app if it belongs to your store organization. For a Partner-organization app, select Custom distribution and generate an install link for `aea082-3.myshopify.com`. Open that link as the store owner and approve installation, then open `odoo-sync` in Shopify Apps. See [Shopify's installation guidance](https://shopify.dev/docs/apps/launch/distribution/select-distribution-method).
+Once the server is running, install from the app's Home → Installs → Install app if it belongs to your store organization. For a Partner-organization app, select Custom distribution and generate an install link for `example.myshopify.com`. Open that link as the store owner and approve installation, then open `odoo-sync` in Shopify Apps. See [Shopify's installation guidance](https://shopify.dev/docs/apps/launch/distribution/select-distribution-method).
 
 Run the web server and exactly one worker on an always-on HTTPS host with both Supabase URLs in the hosting environment. Use `npm run build`, `npm run setup`, `npm start`, and `npm run worker`. Back up the Supabase database, which contains OAuth tokens and job records. Shopify app configuration deployment is separate from hosting the server.
 
