@@ -185,64 +185,77 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
       ],
     },
   );
-  const result: Warehouse[] = [];
-  for (const w of warehouses) {
-    if (w.delivery_steps !== "ship_only") continue;
-    const companyId = relationId(w.company_id),
-      sourceId = relationId(w.lot_stock_id),
-      operationId = relationId(w.out_type_id);
-    const [op] = await odooCall<Operation[]>("stock.picking.type", "read", {
-      ids: [operationId],
-      fields: [
-        "code",
-        "company_id",
-        "warehouse_id",
-        "default_location_src_id",
-        "default_location_dest_id",
-      ],
-      context: { allowed_company_ids: [companyId] },
-    });
+  const candidates = warehouses
+    .filter((warehouse) => warehouse.delivery_steps === "ship_only")
+    .map((warehouse) => ({
+      name: warehouse.name,
+      warehouseId: warehouse.id,
+      companyId: relationId(warehouse.company_id),
+      sourceId: relationId(warehouse.lot_stock_id),
+      operationId: relationId(warehouse.out_type_id),
+      locationId: "",
+    }))
+    .filter(
+      ({ companyId, sourceId, operationId }) => companyId && sourceId && operationId,
+    );
+  const context = {
+    allowed_company_ids: [...new Set(candidates.map(({ companyId }) => companyId))],
+  };
+  const operations = candidates.length
+    ? await odooCall<Operation[]>("stock.picking.type", "read", {
+        ids: [...new Set(candidates.map(({ operationId }) => operationId))],
+        fields: [
+          "code",
+          "company_id",
+          "warehouse_id",
+          "default_location_src_id",
+          "default_location_dest_id",
+        ],
+        context,
+      })
+    : [];
+  const operationById = new Map(operations.map((operation) => [operation.id, operation]));
+  const compatible: Warehouse[] = [];
+  for (const warehouse of candidates) {
+    const { warehouseId, companyId, sourceId, operationId } = warehouse;
+    const op = operationById.get(operationId);
     if (
       !op ||
       op.code !== "outgoing" ||
       relationId(op.company_id) !== companyId ||
-      relationId(op.warehouse_id) !== w.id ||
+      relationId(op.warehouse_id) !== warehouseId ||
       relationId(op.default_location_src_id) !== sourceId
     )
       continue;
     const destinationId = relationId(op.default_location_dest_id);
-    const locations = await odooCall<
-      { id: number; usage: string; company_id: Relation }[]
-    >("stock.location", "read", {
-      ids: [sourceId, destinationId],
-      fields: ["usage", "company_id"],
-      context: { allowed_company_ids: [companyId] },
-    });
-    if (
-      !locations.some(
-        (l) =>
-          l.id === sourceId &&
-          l.usage === "internal" &&
-          relationId(l.company_id) === companyId,
-      ) ||
-      !locations.some(
-        (l) =>
-          l.id === destinationId &&
-          l.usage === "customer" &&
-          (!l.company_id || relationId(l.company_id) === companyId),
-      )
-    )
-      continue;
-    result.push({
-      name: w.name,
-      warehouseId: w.id,
-      companyId,
-      sourceId,
-      destinationId,
-      operationId,
-      locationId: "",
-    });
+    if (destinationId) compatible.push({ ...warehouse, destinationId });
   }
+  const locations = compatible.length
+    ? await odooCall<{ id: number; usage: string; company_id: Relation }[]>(
+        "stock.location",
+        "read",
+        {
+          ids: [
+            ...new Set(
+              compatible.flatMap(({ sourceId, destinationId }) => [sourceId, destinationId]),
+            ),
+          ],
+          fields: ["usage", "company_id"],
+          context,
+        },
+      )
+    : [];
+  const locationById = new Map(locations.map((location) => [location.id, location]));
+  const result = compatible.filter(({ sourceId, destinationId, companyId }) => {
+    const source = locationById.get(sourceId);
+    const destination = locationById.get(destinationId);
+    return (
+      source?.usage === "internal" &&
+      relationId(source.company_id) === companyId &&
+      destination?.usage === "customer" &&
+      (!destination.company_id || relationId(destination.company_id) === companyId)
+    );
+  });
   if (!result.length)
     throw new SyncError(
       "No compatible one-step Odoo delivery warehouse is accessible.",
