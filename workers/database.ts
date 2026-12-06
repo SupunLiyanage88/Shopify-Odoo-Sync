@@ -3,6 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 
 const database = new AsyncLocalStorage<PrismaClient>();
+export const databaseSchema = "timyinc_connector";
 
 export function requestDatabase(): PrismaClient {
   const client = database.getStore();
@@ -16,7 +17,7 @@ export async function withDatabase<T>(
 ): Promise<T> {
   const adapter = new PrismaPg(
     { connectionString, max: 2 },
-    { schema: "timyinc_connector" },
+    { schema: databaseSchema },
   );
   const client = new PrismaClient({ adapter });
   try {
