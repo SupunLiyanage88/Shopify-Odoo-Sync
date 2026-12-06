@@ -1,12 +1,13 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "timyinc-connector",
+  "name": "shopify-odoo-sync",
   "main": "./workers/app.ts",
   "compatibility_date": "2026-12-06",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
   "assets": { "directory": "./build/cloudflare/client" },
   "vars": {
+    "SHOPIFY_APP_URL": "https://shopify-odoo-sync.liyanagesupun10.workers.dev",
     "CLOUDFLARE_CONNECTOR": "true",
     "CLOUDFLARE_SYNC_ENABLED": "false",
     "CLOUDFLARE_ALLOW_WRITES": "false",
