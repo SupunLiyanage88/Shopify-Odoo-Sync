@@ -10,6 +10,8 @@ Use Node.js 22 and run `npm ci`. The Worker serves React Router and static asset
 4. Run `npm run cloudflare:check` to build and bundle locally, then `npm run cloudflare:deploy`. For Cloudflare's Git build integration, use `npm run cloudflare:build` as the build command and `npx wrangler deploy` as the deploy command.
 5. Set `application_url` and the HTTPS `/auth/callback` redirect URL in the staging Shopify app configuration. Deploy that configuration with the Shopify CLI, then open the app from the staging store. Verify sign-in, dashboard reads, and webhook delivery.
 
+The root [.nvmrc](../.nvmrc) selects Node.js 22 for Git builds. If your Cloudflare build settings specify a Node version, set `NODE_VERSION` to `22` under **Settings → Build → Build variables and secrets**, then retry any failed build.
+
 For local Worker preview, copy [.dev.vars.example](../.dev.vars.example) to `.dev.vars`, enter staging values, and set `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DATABASE` to a test database connection string in your shell. Run `npm run cloudflare:preview`.
 
 ## Test sync and switch production traffic
