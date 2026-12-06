@@ -3,7 +3,7 @@
   "name": "shopify-odoo-sync",
   "main": "./workers/app.ts",
   "compatibility_date": "2026-12-06",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "observability": { "enabled": true },
   "assets": { "directory": "./build/cloudflare/client" },
   "vars": {
