@@ -163,7 +163,12 @@ export async function publishPrices(shop: string): Promise<void> {
       parseMapping(settings.mapping),
       currency,
     );
-    const groups = new Map<string, { id: string; price: string }[]>();
+    const priceMatchCount = rows.filter((row) => row.error === null).length;
+    await db.syncSettings.updateMany({
+      where: active,
+      data: { priceMatchCount, priceMatchAt: new Date() },
+    });
+    const groups = new Map<string, (PriceRow & { targetPrice: string })[]>();
     for (const row of rows) {
       if (
         row.targetPrice === null ||
@@ -171,16 +176,29 @@ export async function publishPrices(shop: string): Promise<void> {
       )
         continue;
       const variants = groups.get(row.productId) ?? [];
-      variants.push({ id: row.variantId, price: row.targetPrice });
+      variants.push({ ...row, targetPrice: row.targetPrice });
       groups.set(row.productId, variants);
     }
 
-    let error: string | null = rows.some((row) => row.error === null)
+    let error: string | null = priceMatchCount
       ? null
       : "No eligible SKU matches. Run the price preview for details.";
     for (const [productId, variants] of groups) {
       for (let i = 0; i < variants.length; i += 100) {
         const batch = variants.slice(i, i + 100);
+        const history = await db.pricePublish.createManyAndReturn({
+          data: batch.map(({ variantId, sku, currentPrice, targetPrice }) => ({
+            shop,
+            variantId,
+            sku,
+            previous: currentPrice,
+            target: targetPrice,
+            currency,
+          })),
+          select: { id: true, variantId: true },
+        });
+        const historyIds = history.map(({ id }) => id);
+        let readyToSend = false;
         const result = await graphql<{
           productVariantsBulkUpdate: {
             userErrors: { code: string | null }[];
@@ -208,7 +226,13 @@ export async function publishPrices(shop: string): Promise<void> {
               }
             }
           `,
-          { productId, variants: batch },
+          {
+            productId,
+            variants: batch.map(({ variantId, targetPrice }) => ({
+              id: variantId,
+              price: targetPrice,
+            })),
+          },
           async () => {
             await assertWritable(shop);
             const current = await db.syncSettings.findFirst({
@@ -216,8 +240,20 @@ export async function publishPrices(shop: string): Promise<void> {
               select: { shop: true },
             });
             if (!current) throw new SyncError("Price sync settings changed.");
+            readyToSend = true;
           },
-        );
+        ).catch(async (error: unknown) => {
+          const unsent =
+            !readyToSend || (error instanceof SyncError && error.rejected);
+          await db.pricePublish.updateMany({
+            where: { shop, id: { in: historyIds } },
+            data: {
+              status: unsent ? "not_sent" : "uncertain",
+              error: publicError(error),
+            },
+          });
+          throw error;
+        });
         const updated = result.productVariantsBulkUpdate;
         if (updated?.userErrors.length) {
           const codes = [
@@ -226,27 +262,57 @@ export async function publishPrices(shop: string): Promise<void> {
             ),
           ];
           error = `Shopify rejected price updates for ${productId}${codes.length ? ` (${codes.join(", ")})` : ""}. Review the variants and preview again.`;
+          await db.pricePublish.updateMany({
+            where: { shop, id: { in: historyIds } },
+            data: { status: "conflict", error },
+          });
           continue;
         }
         const confirmed = new Map(
           updated?.productVariants?.map(({ id, price }) => [id, price]),
         );
-        if (
-          !batch.every(({ id, price }) => {
-            const saved = confirmed.get(id);
-            return (
-              saved !== undefined && new Prisma.Decimal(saved).equals(price)
-            );
-          })
-        )
-          throw new SyncError(
-            "Shopify did not confirm the price update. The next cycle will check current prices.",
-            true,
-          );
-        await db.syncSettings.updateMany({
-          where: active,
-          data: { priceUpdatedAt: new Date() },
-        });
+        const confirmedVariants = new Set(
+          batch
+            .filter(({ variantId, targetPrice }) => {
+              const saved = confirmed.get(variantId);
+              return (
+                saved !== undefined &&
+                /^\d+(\.\d+)?$/.test(saved) &&
+                new Prisma.Decimal(saved).equals(targetPrice)
+              );
+            })
+            .map(({ variantId }) => variantId),
+        );
+        const unconfirmed =
+          "Shopify did not confirm the price update. The next cycle will check current prices.";
+        await db.$transaction([
+          db.pricePublish.updateMany({
+            where: {
+              shop,
+              id: { in: historyIds },
+              variantId: { in: [...confirmedVariants] },
+            },
+            data: { status: "synced" },
+          }),
+          db.pricePublish.updateMany({
+            where: {
+              shop,
+              id: { in: historyIds },
+              variantId: { notIn: [...confirmedVariants] },
+            },
+            data: { status: "uncertain", error: unconfirmed },
+          }),
+          ...(confirmedVariants.size
+            ? [
+                db.syncSettings.updateMany({
+                  where: active,
+                  data: { priceUpdatedAt: new Date() },
+                }),
+              ]
+            : []),
+        ]);
+        if (confirmedVariants.size !== batch.length)
+          throw new SyncError(unconfirmed, true);
       }
     }
     await db.syncSettings.updateMany({

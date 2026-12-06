@@ -3,7 +3,7 @@ import type {
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { useFetcher, useLoaderData, useRevalidator } from "react-router";
+import { Link, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
@@ -49,6 +49,21 @@ const publishLabels: Record<string, string> = {
   blocked: "Blocked",
 };
 
+const historyPageSize = 25;
+
+function HistoryLinks({
+  links,
+}: {
+  links: { latest?: string; older?: string };
+}) {
+  return links.latest || links.older ? (
+    <div className={styles.quickNav}>
+      {links.latest && <Link to={links.latest}>Latest updates</Link>}
+      {links.older && <Link to={links.older}>Older updates</Link>}
+    </div>
+  ) : null;
+}
+
 function formatTime(value: string) {
   return new Date(value).toLocaleString("en-GB", { timeZone: "Asia/Colombo" });
 }
@@ -61,6 +76,30 @@ export async function loader({ request }: LoaderFunctionArgs) {
   });
   const shop = session.shop;
   assertShop(shop);
+  const query = new URL(request.url).searchParams;
+  const historyCursor = (
+    key: string,
+  ): { cursor?: { id: string }; skip?: number } => {
+    const id = query.get(key);
+    return id && /^[a-z0-9-]{1,50}$/i.test(id)
+      ? { cursor: { id }, skip: 1 }
+      : {};
+  };
+  const historyLinks = (
+    key: string,
+    section: string,
+    rows: { id: string }[],
+  ) => {
+    const params = new URLSearchParams(query);
+    const hasCursor = params.has(key);
+    params.delete(key);
+    const latest = hasCursor ? `?${params}#${section}` : undefined;
+    if (rows.length > historyPageSize) {
+      params.set(key, rows[historyPageSize - 1].id);
+      return { latest, older: `?${params}#${section}` };
+    }
+    return { latest };
+  };
   const settings = await db.syncSettings.upsert({
     where: { shop },
     create: { shop },
@@ -72,40 +111,60 @@ export async function loader({ request }: LoaderFunctionArgs) {
   console.info("[dashboard] Loading activity", {
     elapsedMs: Math.round(performance.now() - started),
   });
-  const [recentJobs, unresolvedJobs, holds, publishes] = await Promise.all([
-    db.syncJob.findMany({
-      where: { shop },
-      orderBy: { paidAt: "desc" },
-      take: 25,
-      select: jobFields,
-    }),
-    db.syncJob.findMany({
-      where: { shop, status: { notIn: ["synced", "manual"] } },
-      orderBy: { paidAt: "desc" },
-      select: jobFields,
-    }),
-    db.productReview.findMany({
-      where: { shop, clearedAt: null },
-      orderBy: { createdAt: "asc" },
-      take: 100,
-      select: { id: true, orderId: true, sku: true, reason: true },
-    }),
-    db.inventoryPublish.findMany({
-      where: { shop },
-      orderBy: { createdAt: "desc" },
-      take: 25,
-      select: {
-        id: true,
-        inventoryItemId: true,
-        locationId: true,
-        createdAt: true,
-        expected: true,
-        target: true,
-        status: true,
-        error: true,
-      },
-    }),
-  ]);
+  const [recentJobs, unresolvedJobs, holds, publishes, pricePublishes] =
+    await Promise.all([
+      db.syncJob.findMany({
+        where: { shop },
+        orderBy: { paidAt: "desc" },
+        take: 25,
+        select: jobFields,
+      }),
+      db.syncJob.findMany({
+        where: { shop, status: { notIn: ["synced", "manual"] } },
+        orderBy: { paidAt: "desc" },
+        select: jobFields,
+      }),
+      db.productReview.findMany({
+        where: { shop, clearedAt: null },
+        orderBy: { createdAt: "asc" },
+        take: 100,
+        select: { id: true, orderId: true, sku: true, reason: true },
+      }),
+      db.inventoryPublish.findMany({
+        where: { shop },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: historyPageSize + 1,
+        ...historyCursor("inventoryBefore"),
+        select: {
+          id: true,
+          inventoryItemId: true,
+          sku: true,
+          locationId: true,
+          createdAt: true,
+          expected: true,
+          target: true,
+          status: true,
+          error: true,
+        },
+      }),
+      db.pricePublish.findMany({
+        where: { shop },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: historyPageSize + 1,
+        ...historyCursor("priceBefore"),
+        select: {
+          id: true,
+          variantId: true,
+          sku: true,
+          previous: true,
+          target: true,
+          currency: true,
+          status: true,
+          error: true,
+          createdAt: true,
+        },
+      }),
+    ]);
   const unresolvedIds = new Set(unresolvedJobs.map((job) => job.id));
   const jobs = [
     ...unresolvedJobs,
@@ -130,15 +189,25 @@ export async function loader({ request }: LoaderFunctionArgs) {
       pricePreviewAt: settings.pricePreviewAt?.toISOString(),
       priceUpdatedAt: settings.priceUpdatedAt?.toISOString(),
       priceError: settings.priceError,
+      priceMatchCount: settings.priceMatchCount,
+      priceMatchAt: settings.priceMatchAt?.toISOString(),
       checkedAt: settings.checkedAt?.toISOString(),
       previewAt: settings.previewAt?.toISOString(),
+      inventoryMatchCount: settings.inventoryMatchCount,
+      inventoryMatchAt: settings.inventoryMatchAt?.toISOString(),
       heartbeat: settings.heartbeat?.toISOString(),
       error: settings.error,
       mapping: settings.mapping ? parseMapping(settings.mapping) : null,
     },
     jobs,
     holds,
-    publishes: publishes.map((publish) => ({
+    inventoryHistory: historyLinks("inventoryBefore", "inventory", publishes),
+    priceHistory: historyLinks("priceBefore", "price-history", pricePublishes),
+    publishes: publishes.slice(0, historyPageSize).map((publish) => ({
+      ...publish,
+      createdAt: publish.createdAt.toISOString(),
+    })),
+    pricePublishes: pricePublishes.slice(0, historyPageSize).map((publish) => ({
       ...publish,
       createdAt: publish.createdAt.toISOString(),
     })),
@@ -201,12 +270,13 @@ export default function Index() {
             <h2>Shopify ↔ Odoo</h2>
             <p>Track paid orders, stock, and prices across both systems.</p>
           </div>
-          <SyncActivity />
+          <SyncActivity enabled={data.settings.enabled} />
         </header>
         <nav className={styles.quickNav} aria-label="Sync sections">
           <a href="#orders">Paid orders</a>
           <a href="#inventory">Inventory updates</a>
           <a href="#prices">Price sync</a>
+          <a href="#price-history">Price history</a>
           <a href="#corrections">
             Corrections{data.holds.length ? ` (${data.holds.length})` : ""}
           </a>
@@ -244,8 +314,43 @@ export default function Index() {
                 </span>
               </dd>
               <dd className={styles.metricDetail}>
-                Publish available-to-sell stock.
+                {data.settings.inventoryMatchCount == null
+                  ? "Waiting for the first completed stock check."
+                  : `${data.settings.inventoryMatchCount} variants eligible at the last stock check.`}
               </dd>
+              {data.settings.inventoryMatchAt && (
+                <dd className={styles.metricDetail}>
+                  <time dateTime={data.settings.inventoryMatchAt}>
+                    {formatTime(data.settings.inventoryMatchAt)}
+                  </time>
+                </dd>
+              )}
+            </div>
+            <div>
+              <dt>Prices · Odoo → Shopify</dt>
+              <dd>
+                <span
+                  className={
+                    data.settings.pricePublishing
+                      ? styles.successBadge
+                      : styles.badge
+                  }
+                >
+                  {data.settings.pricePublishing ? "Enabled" : "Disabled"}
+                </span>
+              </dd>
+              <dd className={styles.metricDetail}>
+                {data.settings.priceMatchCount == null
+                  ? "Waiting for the first completed price check."
+                  : `${data.settings.priceMatchCount} variants eligible at the last price check.`}
+              </dd>
+              {data.settings.priceMatchAt && (
+                <dd className={styles.metricDetail}>
+                  <time dateTime={data.settings.priceMatchAt}>
+                    {formatTime(data.settings.priceMatchAt)}
+                  </time>
+                </dd>
+              )}
             </div>
             <div>
               <dt>Worker · Last heartbeat (Sri Lanka time)</dt>
@@ -441,7 +546,10 @@ export default function Index() {
             ))}
           </ul>
         </s-section>
-        <s-section id="inventory" heading="Recent inventory updates">
+        <s-section
+          id="inventory"
+          heading="Inventory update history · Odoo → Shopify"
+        >
           {!data.publishes.length && (
             <p className={styles.empty}>
               No inventory writes yet. Equal balances are left unchanged.
@@ -452,7 +560,8 @@ export default function Index() {
               <li key={p.id} className={styles.record}>
                 <div className={styles.rowHeading}>
                   <strong>
-                    Shopify item #{p.inventoryItemId.split("/").pop()}
+                    {p.sku ||
+                      `Shopify item #${p.inventoryItemId.split("/").pop()}`}
                   </strong>
                   <span
                     className={
@@ -465,6 +574,7 @@ export default function Index() {
                   </span>
                 </div>
                 <p className={styles.hint}>
+                  {p.sku && `Item #${p.inventoryItemId.split("/").pop()} · `}
                   {locations.find((location) => location.id === p.locationId)
                     ?.name || `Location #${p.locationId.split("/").pop()}`}
                   {" · "}
@@ -488,6 +598,61 @@ export default function Index() {
               </li>
             ))}
           </ul>
+          <HistoryLinks links={data.inventoryHistory} />
+        </s-section>
+
+        <s-section
+          id="price-history"
+          heading="Price update history · Odoo → Shopify"
+        >
+          {!data.pricePublishes.length && (
+            <p className={styles.empty}>No price updates recorded.</p>
+          )}
+          <ul className={styles.inventoryRecords}>
+            {data.pricePublishes.map((p) => (
+              <li key={p.id} className={styles.record}>
+                <div className={styles.rowHeading}>
+                  <strong>
+                    {p.sku ||
+                      `Shopify variant #${p.variantId.split("/").pop()}`}
+                  </strong>
+                  <span
+                    className={
+                      p.status === "synced"
+                        ? styles.successBadge
+                        : styles.warningBadge
+                    }
+                  >
+                    {publishLabels[p.status] ?? p.status}
+                  </span>
+                </div>
+                <p className={styles.hint}>
+                  {p.sku && `Variant #${p.variantId.split("/").pop()} · `}
+                  <time dateTime={p.createdAt}>{formatTime(p.createdAt)}</time>
+                </p>
+                <dl className={styles.publishBalances}>
+                  <div>
+                    <dt>Previous price</dt>
+                    <dd>
+                      {p.currency} {p.previous}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>
+                      {p.status === "synced"
+                        ? "Published price"
+                        : "Target price"}
+                    </dt>
+                    <dd>
+                      {p.currency} {p.target}
+                    </dd>
+                  </div>
+                </dl>
+                {p.error && <p className={styles.errorText}>{p.error}</p>}
+              </li>
+            ))}
+          </ul>
+          <HistoryLinks links={data.priceHistory} />
         </s-section>
 
         <s-section id="corrections" heading="Manual corrections">

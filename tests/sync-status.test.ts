@@ -76,6 +76,30 @@ test("another live worker keeps activity running after a worker expires", async 
   expect(await (await loader(args)).json()).toEqual({ state: "running" });
 });
 
+test("a scheduled run exposes its actual cutoff until the lease is released", async () => {
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  const deadlineAt = new Date(Date.now() + 600_000);
+  await db.workerLease.create({
+    data: {
+      id: "sync",
+      owner: "scheduled",
+      expiresAt: new Date(Date.now() + 90_000),
+      deadlineAt,
+    },
+  });
+  expect(await (await loader(args)).json()).toMatchObject({
+    state: "running",
+    deadlineAt: deadlineAt.toISOString(),
+  });
+  await db.workerLease.update({
+    where: { id: "sync" },
+    data: { expiresAt: new Date(0) },
+  });
+  expect(await (await loader(args)).json()).toEqual({ state: "stopped" });
+});
+
 test("status requires authentication and the configured shop", async () => {
   vi.mocked(authenticate.admin).mockRejectedValue(
     new Response(null, { status: 401 }),

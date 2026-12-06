@@ -18,6 +18,9 @@ const state = vi.hoisted(() => ({
     jobs: [] as Awaited<ReturnType<typeof loader>>["jobs"],
     holds: [],
     publishes: [],
+    pricePublishes: [] as Awaited<ReturnType<typeof loader>>["pricePublishes"],
+    inventoryHistory: {},
+    priceHistory: {},
     liveTestConfirmed: false,
     odooConfigured: true,
   },
@@ -44,6 +47,7 @@ beforeEach(() => {
   state.data.settings.previewAt = undefined;
   state.data.settings.heartbeat = undefined;
   state.data.jobs = [];
+  state.data.pricePublishes = [];
 });
 
 test("the stock preview displays the balances returned by the check action", () => {
@@ -97,6 +101,27 @@ test("the overview includes an accessible live sync activity indicator", () => {
   const html = renderToStaticMarkup(createElement(Dashboard));
   expect(html).toContain('aria-label="Sync activity"');
   expect(html).toContain("Checking worker status");
+});
+
+test("price history shows the SKU, previous price, currency and confirmed result", () => {
+  state.data.pricePublishes = [
+    {
+      id: "price-1",
+      sku: "HISTORY-SKU",
+      variantId: "gid://shopify/ProductVariant/7",
+      previous: "20.00",
+      target: "23.00",
+      currency: "USD",
+      status: "synced",
+      error: null,
+      createdAt: "2026-11-21T10:00:00Z",
+    },
+  ];
+  const html = renderToStaticMarkup(createElement(Dashboard));
+  expect(html).toContain("HISTORY-SKU");
+  expect(html).toContain("USD 20.00");
+  expect(html).toContain("Published price");
+  expect(html).toContain("USD 23.00");
 });
 
 test("paid order details show captured balances and preserve missing history", () => {

@@ -506,7 +506,8 @@ export async function inventoryPreview(shop: string): Promise<
       return {
         ...base,
         odoo: null,
-        error: "Missing or duplicate Shopify SKU. Correct the match before syncing this product.",
+        error:
+          "Missing or duplicate Shopify SKU. Correct the match before syncing this product.",
       };
     }
     return {
@@ -625,6 +626,7 @@ export async function publishInventory(shop: string): Promise<void> {
         "Shopify commitments changed before publishing. Retry next cycle.",
       );
     let errors = 0;
+    let inventoryMatchCount = 0;
     for (const variant of snapshot.variants) {
       assertExecutionTime();
       try {
@@ -668,7 +670,10 @@ export async function publishInventory(shop: string): Promise<void> {
             quantity(variant, "reserved"),
         );
         const expected = quantity(variant, "available");
-        if (target === expected) continue;
+        if (target === expected) {
+          inventoryMatchCount++;
+          continue;
+        }
         await assertWritable(shop);
         const current = await db.syncSettings.findUniqueOrThrow({
           where: { shop },
@@ -709,6 +714,7 @@ export async function publishInventory(shop: string): Promise<void> {
             id,
             shop,
             inventoryItemId: variant.inventoryItem.id,
+            sku: variant.sku,
             locationId: mapping.locationId,
             expected,
             target,
@@ -766,10 +772,12 @@ export async function publishInventory(shop: string): Promise<void> {
                 : null,
             },
           });
-          if (!failed)
+          if (!failed) {
+            inventoryMatchCount++;
             variant.inventoryItem.inventoryLevel!.quantities.find(
               (q) => q.name === "available",
             )!.quantity = target;
+          }
           if (failed) errors++;
         } catch (error) {
           if (error instanceof SyncError && error.rejected) {
@@ -800,6 +808,7 @@ export async function publishInventory(shop: string): Promise<void> {
             id: randomUUID(),
             shop,
             inventoryItemId: variant.inventoryItem.id,
+            sku: variant.sku,
             locationId: mapping.locationId,
             expected: quantity(variant, "available"),
             target: quantity(variant, "available"),
@@ -809,9 +818,11 @@ export async function publishInventory(shop: string): Promise<void> {
         });
       }
     }
-    await db.syncSettings.update({
-      where: { shop },
+    await db.syncSettings.updateMany({
+      where: { shop, publishing: true, mapping: { equals: { ...mapping } } },
       data: {
+        inventoryMatchCount,
+        inventoryMatchAt: new Date(),
         error: errors
           ? "Some products are blocked. Review the inventory update log."
           : null,

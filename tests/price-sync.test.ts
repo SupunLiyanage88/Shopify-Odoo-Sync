@@ -150,6 +150,16 @@ test("preview is read-only and enabled sync publishes only changed variant price
     productId,
     variants: [{ id: variantId, price: "23.00" }],
   });
+  expect(await db.pricePublish.findMany({ where: { shop } })).toMatchObject([
+    {
+      sku: "SKU-1",
+      previous: "20.00",
+      target: "23.00",
+      currency: "USD",
+      status: "synced",
+    },
+  ]);
+  expect((await settings()).priceMatchCount).toBe(1);
   state.salesPrice = 31.125;
   await runSyncCycle(new Date());
   expect(writes).toHaveBeenLastCalledWith({
@@ -205,6 +215,9 @@ test("permission is required and the next cycle checks current prices after a lo
   shopify.lost = true;
   await runSyncCycle(new Date());
   expect((await settings()).priceError).toMatch(/Shopify/i);
+  expect(await db.pricePublish.findMany({ where: { shop } })).toMatchObject([
+    { status: "uncertain" },
+  ]);
   await runSyncCycle(new Date());
   expect((await settings()).priceError).toBeNull();
   expect(writes).toHaveBeenCalledTimes(1);

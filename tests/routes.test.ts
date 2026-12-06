@@ -76,6 +76,45 @@ test("opening a configured dashboard does not wait for external APIs", async () 
   expect(warehouses).not.toHaveBeenCalled();
   expect(locations).not.toHaveBeenCalled();
 });
+test("the dashboard restores match counts and can reach older updates", async () => {
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  await db.syncSettings.create({
+    data: { shop, inventoryMatchCount: 12, priceMatchCount: 0 },
+  });
+  const createdAt = new Date("2026-11-26T00:00:00.000Z");
+  await db.pricePublish.createMany({
+    data: Array.from({ length: 26 }, (_, i) => ({
+      id: `price-${String(i).padStart(2, "0")}`,
+      shop,
+      variantId: "gid://shopify/ProductVariant/1",
+      previous: "20.00",
+      target: "25.00",
+      currency: "USD",
+      createdAt,
+    })),
+  });
+  const load = (path: string) =>
+    appLoader({
+      request: new Request(new URL(path, "https://app.example.com/app")),
+      params: {},
+      context: {},
+    } as LoaderFunctionArgs);
+  const first = await load("/app?host=shopify");
+  expect(first.settings).toMatchObject({
+    inventoryMatchCount: 12,
+    priceMatchCount: 0,
+  });
+  expect(first.pricePublishes).toHaveLength(25);
+  expect(first.priceHistory.older).toBe(
+    "?host=shopify&priceBefore=price-01#price-history",
+  );
+  const older = await load(first.priceHistory.older!);
+  expect(older.pricePublishes.map((entry) => entry.id)).toEqual(["price-00"]);
+  expect(older.priceHistory.latest).toBe("?host=shopify#price-history");
+});
+
 test("unauthenticated setup mutation cannot enable sync", async () => {
   vi.mocked(authenticate.admin).mockRejectedValue(
     new Response("Unauthorized", { status: 401 }),

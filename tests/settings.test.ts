@@ -14,6 +14,9 @@ test("checking stock returns the scanned balances for display without another sc
   fakeOdoo();
   await activate();
   const result = await applySettingsAction(shop, form({ intent: "preview" }));
+  expect(await db.syncSettings.findUnique({ where: { shop } })).toMatchObject({
+    inventoryMatchCount: 1,
+  });
   expect(result).toMatchObject({
     preview: [expect.objectContaining({ sku: "SKU-1", odoo: 10, error: null })],
   });

@@ -94,7 +94,7 @@
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin: 0;
 }
@@ -111,6 +111,11 @@
 .syncActivity[data-running="true"] {
   color: #ddffed;
   background: #1c5345;
+}
+.intro .runCountdown {
+  margin: 6px 12px 0;
+  color: #e6f5f0;
+  font-variant-numeric: tabular-nums;
 }
 .syncIcon {
   flex-shrink: 0;
@@ -467,17 +472,8 @@
   .intro {
     align-items: flex-start;
   }
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .metrics > div:last-child {
-    grid-column: 1 / -1;
-  }
   .metrics dd {
     margin: 6px 0 0;
-  }
-  .metrics .metricDetail {
-    display: none;
   }
   .productBalances {
     grid-template-columns: repeat(2, minmax(0, 1fr));

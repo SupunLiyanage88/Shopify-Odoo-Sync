@@ -12,6 +12,7 @@ test("connector migrations enable row-level security on the PostgreSQL tables", 
   expect(tables).toEqual(
     [
       "InventoryPublish",
+      "PricePublish",
       "ProductReview",
       "Session",
       "SyncJob",

@@ -23,11 +23,15 @@ model SyncSettings {
   pricePreviewAt DateTime?
   priceUpdatedAt DateTime?
   priceError String?
+  priceMatchCount Int?
+  priceMatchAt DateTime?
   mapping Json?
   activatedAt DateTime?
   checkpoint DateTime?
   checkedAt DateTime?
   previewAt DateTime?
+  inventoryMatchCount Int?
+  inventoryMatchAt DateTime?
   heartbeat DateTime?
   error String?
 }
@@ -79,6 +83,7 @@ model InventoryPublish {
   id String @id
   shop String
   inventoryItemId String
+  sku String?
   locationId String
   expected Int
   target Int
@@ -87,12 +92,29 @@ model InventoryPublish {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([shop, inventoryItemId, status])
+  @@index([shop, createdAt, id])
+}
+
+model PricePublish {
+  id String @id @default(cuid())
+  shop String
+  variantId String
+  sku String?
+  previous String
+  target String
+  currency String
+  status String @default("pending")
+  error String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([shop, createdAt, id])
 }
 
 model WorkerLease {
   id String @id
   owner String
   expiresAt DateTime
+  deadlineAt DateTime?
 }
 
 model Session {

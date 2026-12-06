@@ -1,5 +1,5 @@
 import db from "../db.server";
-import { assertExecutionTime } from "./execution.server";
+import { assertExecutionTime, executionDeadline } from "./execution.server";
 import { assertShop, publicError, SyncError, workerOwner } from "./jobs.server";
 import { processOdooDelivery } from "./odoo.server";
 import { publishPrices } from "./prices.server";
@@ -11,20 +11,27 @@ export async function runSyncCycle(now: Date): Promise<void> {
   if (running) return;
   running = true;
   let renewal: ReturnType<typeof setInterval> | undefined;
+  let ownsLease = false;
   try {
     await db.workerLease.upsert({
       where: { id: "sync" },
       create: { id: "sync", owner: "", expiresAt: new Date(0) },
       update: {},
     });
+    const deadline = executionDeadline();
     const acquired = await db.workerLease.updateMany({
       where: {
         id: "sync",
         OR: [{ owner: workerOwner }, { expiresAt: { lte: now } }],
       },
-      data: { owner: workerOwner, expiresAt: new Date(Date.now() + 90000) },
+      data: {
+        owner: workerOwner,
+        expiresAt: new Date(Date.now() + 90000),
+        deadlineAt: deadline === undefined ? null : new Date(deadline),
+      },
     });
     if (!acquired.count) return;
+    ownsLease = true;
     renewal = setInterval(() => {
       void db.workerLease
         .updateMany({
@@ -74,10 +81,11 @@ export async function runSyncCycle(now: Date): Promise<void> {
   } finally {
     if (renewal) clearInterval(renewal);
     try {
-      await db.workerLease.updateMany({
-        where: { id: "sync", owner: workerOwner },
-        data: { expiresAt: new Date(0) },
-      });
+      if (ownsLease)
+        await db.workerLease.updateMany({
+          where: { id: "sync", owner: workerOwner },
+          data: { expiresAt: new Date(0), deadlineAt: null },
+        });
     } finally {
       running = false;
     }

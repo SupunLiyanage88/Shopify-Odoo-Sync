@@ -77,9 +77,13 @@ export async function applySettingsAction(
         mapping: { ...mapping, locationId: location.id },
         checkedAt: new Date(),
         previewAt: null,
+        inventoryMatchCount: null,
+        inventoryMatchAt: null,
         publishing: false,
         pricePublishing: false,
         pricePreviewAt: null,
+        priceMatchCount: null,
+        priceMatchAt: null,
         priceUpdatedAt: null,
         priceError: null,
       },
@@ -90,15 +94,27 @@ export async function applySettingsAction(
     };
   }
   if (intent === "preview") {
+    if (!settings.mapping)
+      throw new SyncError("Save your locations before previewing stock.");
     const rows = await inventoryPreview(shop);
-    if (!rows.some((row) => row.error === null))
+    const inventoryMatchCount = rows.filter(
+      (row) => row.error === null && row.odoo !== null,
+    ).length;
+    const inventoryMatchAt = new Date();
+    const saved = await db.syncSettings.updateMany({
+      where: { shop, mapping: { equals: settings.mapping } },
+      data: {
+        inventoryMatchCount,
+        inventoryMatchAt,
+        previewAt: inventoryMatchCount > 0 ? inventoryMatchAt : null,
+      },
+    });
+    if (!saved.count)
+      throw new SyncError("Sync settings changed. Preview stock again.");
+    if (!inventoryMatchCount)
       throw new SyncError(
         "No compatible matched products found. Correct the SKU matches and preview again.",
       );
-    await db.syncSettings.update({
-      where: { shop },
-      data: { previewAt: new Date() },
-    });
     return {
       message:
         "Stock preview checked. Products with errors remain blocked; review matches and initial balances before enabling.",
@@ -175,10 +191,16 @@ export async function applySettingsAction(
     if (intent === "previewPrices") {
       const currency = await readPriceShop(shop);
       const rows = await pricePreview(shop, mapping, currency);
-      const eligible = rows.some((row) => row.error === null);
+      const priceMatchCount = rows.filter((row) => row.error === null).length;
+      const priceMatchAt = new Date();
+      const eligible = priceMatchCount > 0;
       const saved = await db.syncSettings.updateMany({
         where: reviewedSettings,
-        data: { pricePreviewAt: eligible ? new Date() : null },
+        data: {
+          pricePreviewAt: eligible ? priceMatchAt : null,
+          priceMatchCount,
+          priceMatchAt,
+        },
       });
       if (!saved.count)
         throw new SyncError(
