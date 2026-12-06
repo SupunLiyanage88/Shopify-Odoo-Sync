@@ -3,6 +3,8 @@ import { fakeShopify } from "./shopify-fake";
 import { activate, shop, mapping, fakeOdoo } from "./fixtures";
 import db from "../app/db.server";
 import { applySettingsAction } from "../app/sync/settings.server";
+import { loader as catalog } from "../app/routes/app.sync-products";
+import { authenticate } from "../app/shopify.server";
 const form = (values: Record<string, string>) => {
   const f = new FormData();
   for (const [k, v] of Object.entries(values)) f.set(k, v);
@@ -10,7 +12,8 @@ const form = (values: Record<string, string>) => {
 };
 
 test("checking stock returns the scanned balances for display without another scan", async () => {
-  fakeShopify();
+  const state = fakeShopify();
+  state.extraUnmatched = true;
   fakeOdoo();
   await activate();
   const result = await applySettingsAction(shop, form({ intent: "preview" }));
@@ -18,7 +21,33 @@ test("checking stock returns the scanned balances for display without another sc
     inventoryMatchCount: 1,
   });
   expect(result).toMatchObject({
-    preview: [expect.objectContaining({ sku: "SKU-1", odoo: 10, error: null })],
+    preview: expect.arrayContaining([
+      expect.objectContaining({
+        sku: "SKU-1",
+        odoo: 10,
+        error: null,
+        name: "Shopify item",
+        odooName: "Item",
+      }),
+    ]),
+  });
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  const resultAfterReload = await catalog({
+    request: new Request("https://app.example/app/sync-products"),
+  } as never);
+  expect(await resultAfterReload.json()).toMatchObject({
+    issueCounts: { no_match: 1 },
+    rows: [
+      {
+        sku: "SKU-1",
+        status: "preview",
+        source: "10",
+        name: "Shopify item",
+        odooName: "Item",
+      },
+    ],
   });
 });
 
@@ -30,6 +59,12 @@ test("verifying connections returns the choices for the location form", async ()
   expect(result).toMatchObject({
     warehouses: [expect.objectContaining({ warehouseId: mapping.warehouseId })],
     locations: [expect.objectContaining({ id: mapping.locationId })],
+  });
+  expect(
+    await db.syncSettings.findUniqueOrThrow({ where: { shop } }),
+  ).toMatchObject({
+    warehouseName: result.warehouses?.[0].name,
+    locationName: "Shop",
   });
 });
 test("publishing requires live test acknowledgement and verified preview", async () => {

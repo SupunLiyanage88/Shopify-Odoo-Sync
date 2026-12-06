@@ -1,6 +1,11 @@
 import { Prisma } from "@prisma/client";
 import db from "../db.server";
 import {
+  saveCatalog,
+  type CatalogIssue,
+  type CatalogRow,
+} from "./catalog.server";
+import {
   assertWritable,
   parseMapping,
   publicError,
@@ -12,6 +17,7 @@ import { graphql, pages } from "./shopify.server";
 
 type PriceVariant = {
   id: string;
+  displayName?: string;
   sku: string | null;
   price: string;
   product: { id: string; isGiftCard: boolean };
@@ -24,7 +30,34 @@ type PriceRow = {
   targetPrice: string | null;
   currency: string;
   error: string | null;
+  name?: string;
+  issue?: CatalogIssue;
 };
+
+export function priceCatalogRows(
+  rows: PriceRow[],
+  preview: boolean,
+): CatalogRow[] {
+  return rows.map((row) => ({
+    variantId: row.variantId,
+    sku: row.sku,
+    name: row.name,
+    issue: row.issue,
+    error: row.error,
+    current: row.currentPrice,
+    source: row.targetPrice,
+    target: row.targetPrice,
+    currency: row.currency,
+    status: row.issue
+      ? "skipped"
+      : preview
+        ? "preview"
+        : row.targetPrice &&
+            new Prisma.Decimal(row.currentPrice).equals(row.targetPrice)
+          ? "aligned"
+          : "pending",
+  }));
+}
 
 export async function readPriceShop(shop: string, requireWrite = false) {
   const data = await graphql<{
@@ -80,7 +113,7 @@ export async function pricePreview(
     shop,
     `query PriceVariants($cursor: String) {
       productVariants(first: 100, after: $cursor) {
-        nodes { id sku price product { id isGiftCard } }
+        nodes { id displayName sku price product { id isGiftCard } }
         pageInfo { hasNextPage endCursor }
       }
     }`,
@@ -110,22 +143,30 @@ export async function pricePreview(
     }
   }
 
-  return variants.map(({ id, sku, price, product }) => {
+  return variants.map(({ id, sku, price, product, displayName }) => {
     const base = {
       variantId: id,
       productId: product.id,
       sku,
       currentPrice: price,
       currency,
+      name: displayName,
     };
-    const blocked = (error: string) => ({ ...base, targetPrice: null, error });
+    const blocked = (error: string, issue: CatalogIssue = "ineligible") => ({
+      ...base,
+      targetPrice: null,
+      error,
+      issue,
+    });
+    if (!sku?.trim()) return blocked("Missing Shopify SKU.", "missing_sku");
+    if (counts.get(sku) !== 1)
+      return blocked("Duplicate Shopify SKU.", "duplicate_sku");
     if (product.isGiftCard) return blocked("Gift cards are excluded.");
-    if (!sku?.trim() || counts.get(sku) !== 1)
-      return blocked("Missing or duplicate Shopify SKU.");
     const matches = prices.get(sku);
     if (matches?.length !== 1)
       return blocked(
         "Expected one active Odoo Internal Reference in the mapped company.",
+        matches?.length ? "duplicate_sku" : "no_match",
       );
     const [{ amount, currencyId }] = matches;
     if (currencyId !== odooCurrency.id)
@@ -145,6 +186,7 @@ export async function pricePreview(
 }
 
 export async function publishPrices(shop: string): Promise<void> {
+  const observedAt = new Date();
   const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
   if (!settings.installed || !settings.enabled || !settings.pricePublishing)
     return;
@@ -164,10 +206,14 @@ export async function publishPrices(shop: string): Promise<void> {
       currency,
     );
     const priceMatchCount = rows.filter((row) => row.error === null).length;
-    await db.syncSettings.updateMany({
-      where: active,
-      data: { priceMatchCount, priceMatchAt: new Date() },
-    });
+    await saveCatalog(
+      shop,
+      "price",
+      observedAt,
+      active,
+      { priceMatchCount },
+      priceCatalogRows(rows, false),
+    );
     const groups = new Map<string, (PriceRow & { targetPrice: string })[]>();
     for (const row of rows) {
       if (
@@ -194,6 +240,7 @@ export async function publishPrices(shop: string): Promise<void> {
             previous: currentPrice,
             target: targetPrice,
             currency,
+            catalogAt: observedAt,
           })),
           select: { id: true, variantId: true },
         });

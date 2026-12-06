@@ -3,11 +3,13 @@ import db from "../app/db.server";
 import { applySettingsAction } from "../app/sync/settings.server";
 import { runSyncCycle } from "../app/sync/worker.server";
 import { fakeOdoo, mapping, shop } from "./fixtures";
+import { loader as catalog } from "../app/routes/app.sync-products";
 
 const graphql = vi.hoisted(() => vi.fn());
 const admin = vi.hoisted(() => vi.fn());
 vi.mock("../app/shopify.server", () => ({
   unauthenticated: { admin },
+  authenticate: { admin: async () => ({ session: { shop } }) },
 }));
 vi.mock("node:dns/promises", () => ({
   lookup: async () => [{ address: "8.8.8.8", family: 4 }],
@@ -145,6 +147,21 @@ test("preview is read-only and enabled sync publishes only changed variant price
   await expect(submit("enablePrices")).rejects.toThrow(/acknowledge/i);
   await submit("enablePrices", "yes");
   await runSyncCycle(new Date());
+  const result = await catalog({
+    request: new Request("https://app.example/app/sync-products?kind=price"),
+  } as never);
+  expect(await result.json()).toMatchObject({
+    enabled: true,
+    rows: [
+      {
+        sku: "SKU-1",
+        status: "synced",
+        current: "23.00",
+        source: "23.00",
+        lastChange: { previous: "20.00", target: "23.00", currency: "USD" },
+      },
+    ],
+  });
   await runSyncCycle(new Date());
   expect(writes).toHaveBeenCalledExactlyOnceWith({
     productId,

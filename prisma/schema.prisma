@@ -25,13 +25,17 @@ model SyncSettings {
   priceError String?
   priceMatchCount Int?
   priceMatchAt DateTime?
+  priceCatalogAt DateTime?
   mapping Json?
+  warehouseName String?
+  locationName String?
   activatedAt DateTime?
   checkpoint DateTime?
   checkedAt DateTime?
   previewAt DateTime?
   inventoryMatchCount Int?
   inventoryMatchAt DateTime?
+  inventoryCatalogAt DateTime?
   heartbeat DateTime?
   error String?
 }
@@ -95,6 +99,26 @@ model InventoryPublish {
   @@index([shop, createdAt, id])
 }
 
+model SyncVariant {
+  shop       String
+  kind       String
+  variantId  String
+  sku        String?
+  name       String?
+  odooName   String?
+  issue      String?
+  status     String
+  source     String?
+  current    String?
+  target     String?
+  currency   String?
+  error      String?
+  observedAt DateTime
+
+  @@id([shop, kind, variantId])
+  @@index([shop, kind, issue, variantId])
+}
+
 model PricePublish {
   id String @id @default(cuid())
   shop String
@@ -103,11 +127,14 @@ model PricePublish {
   previous String
   target String
   currency String
+  catalogAt DateTime?
   status String @default("pending")
   error String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([shop, createdAt, id])
+  @@index([shop, variantId, status, createdAt])
+  @@index([shop, variantId, catalogAt])
 }
 
 model WorkerLease {

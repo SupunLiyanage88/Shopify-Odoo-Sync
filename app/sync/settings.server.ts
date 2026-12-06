@@ -1,4 +1,6 @@
 import db from "../db.server";
+import { saveCatalog } from "./catalog.server";
+import { Prisma } from "@prisma/client";
 import {
   assertShop,
   parseMapping,
@@ -6,7 +8,7 @@ import {
   type PaidOrder,
 } from "./jobs.server";
 import { checkOdooConnection } from "./odoo.server";
-import { pricePreview, readPriceShop } from "./prices.server";
+import { priceCatalogRows, pricePreview, readPriceShop } from "./prices.server";
 import {
   inventoryPreview,
   loadLocations,
@@ -35,9 +37,24 @@ export async function applySettingsAction(
       checkOdooConnection(),
       loadLocations(shop),
     ]);
-    await db.syncSettings.update({
-      where: { shop },
-      data: { checkedAt: new Date(), error: null },
+    const checkedMapping = settings.mapping
+      ? parseMapping(settings.mapping)
+      : null;
+    await db.syncSettings.updateMany({
+      where: { shop, mapping: { equals: settings.mapping ?? Prisma.DbNull } },
+      data: {
+        checkedAt: new Date(),
+        error: null,
+        ...(checkedMapping && {
+          warehouseName:
+            warehouses.find(
+              (item) => item.warehouseId === checkedMapping.warehouseId,
+            )?.name ?? null,
+          locationName:
+            locations.find((item) => item.id === checkedMapping.locationId)
+              ?.name ?? null,
+        }),
+      },
     });
     return {
       message: "Connections verified. Select a warehouse and Shopify location.",
@@ -71,22 +88,31 @@ export async function applySettingsAction(
       sourceId: warehouse.sourceId,
       destinationId: warehouse.destinationId,
     };
-    await db.syncSettings.update({
-      where: { shop },
-      data: {
-        mapping: { ...mapping, locationId: location.id },
-        checkedAt: new Date(),
-        previewAt: null,
-        inventoryMatchCount: null,
-        inventoryMatchAt: null,
-        publishing: false,
-        pricePublishing: false,
-        pricePreviewAt: null,
-        priceMatchCount: null,
-        priceMatchAt: null,
-        priceUpdatedAt: null,
-        priceError: null,
-      },
+    await db.$transaction(async (tx) => {
+      const saved = await tx.syncSettings.updateMany({
+        where: { shop, enabled: false },
+        data: {
+          mapping: { ...mapping, locationId: location.id },
+          warehouseName: warehouse.name,
+          locationName: location.name,
+          checkedAt: new Date(),
+          previewAt: null,
+          inventoryMatchCount: null,
+          inventoryMatchAt: null,
+          inventoryCatalogAt: null,
+          publishing: false,
+          pricePublishing: false,
+          pricePreviewAt: null,
+          priceMatchCount: null,
+          priceMatchAt: null,
+          priceCatalogAt: null,
+          priceUpdatedAt: null,
+          priceError: null,
+        },
+      });
+      if (!saved.count)
+        throw new SyncError("Disable sync before changing locations.");
+      await tx.syncVariant.deleteMany({ where: { shop } });
     });
     return {
       message:
@@ -96,20 +122,33 @@ export async function applySettingsAction(
   if (intent === "preview") {
     if (!settings.mapping)
       throw new SyncError("Save your locations before previewing stock.");
+    const observedAt = new Date();
     const rows = await inventoryPreview(shop);
     const inventoryMatchCount = rows.filter(
       (row) => row.error === null && row.odoo !== null,
     ).length;
-    const inventoryMatchAt = new Date();
-    const saved = await db.syncSettings.updateMany({
-      where: { shop, mapping: { equals: settings.mapping } },
-      data: {
+    const saved = await saveCatalog(
+      shop,
+      "inventory",
+      observedAt,
+      { mapping: { equals: settings.mapping }, checkedAt: settings.checkedAt },
+      {
         inventoryMatchCount,
-        inventoryMatchAt,
-        previewAt: inventoryMatchCount > 0 ? inventoryMatchAt : null,
+        previewAt: inventoryMatchCount > 0 ? new Date() : null,
       },
-    });
-    if (!saved.count)
+      rows.map((row) => ({
+        variantId: row.variantId,
+        sku: row.issue === "missing_sku" ? null : row.sku,
+        name: row.name,
+        odooName: row.odooName,
+        current: String(row.shopify),
+        source: row.odoo === null ? null : String(row.odoo),
+        issue: row.issue,
+        error: row.error,
+        status: row.error ? "skipped" : "preview",
+      })),
+    );
+    if (!saved)
       throw new SyncError("Sync settings changed. Preview stock again.");
     if (!inventoryMatchCount)
       throw new SyncError(
@@ -189,20 +228,23 @@ export async function applySettingsAction(
       pricePreviewAt: settings.pricePreviewAt,
     };
     if (intent === "previewPrices") {
+      const observedAt = new Date();
       const currency = await readPriceShop(shop);
       const rows = await pricePreview(shop, mapping, currency);
       const priceMatchCount = rows.filter((row) => row.error === null).length;
-      const priceMatchAt = new Date();
       const eligible = priceMatchCount > 0;
-      const saved = await db.syncSettings.updateMany({
-        where: reviewedSettings,
-        data: {
-          pricePreviewAt: eligible ? priceMatchAt : null,
+      const saved = await saveCatalog(
+        shop,
+        "price",
+        observedAt,
+        reviewedSettings,
+        {
+          pricePreviewAt: eligible ? new Date() : null,
           priceMatchCount,
-          priceMatchAt,
         },
-      });
-      if (!saved.count)
+        priceCatalogRows(rows, true),
+      );
+      if (!saved)
         throw new SyncError(
           "Sync settings changed. Run the price preview again.",
         );

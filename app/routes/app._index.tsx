@@ -17,7 +17,9 @@ import {
 } from "../sync/jobs.server";
 import { applySettingsAction } from "../sync/settings.server";
 import styles from "../styles/dashboard.module.css";
+import SectionJump from "../components/section-jump";
 import SyncActivity from "../components/sync-activity";
+import SyncProducts from "../components/sync-products";
 
 const jobFields = {
   id: true,
@@ -198,6 +200,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       heartbeat: settings.heartbeat?.toISOString(),
       error: settings.error,
       mapping: settings.mapping ? parseMapping(settings.mapping) : null,
+      warehouseName: settings.warehouseName,
+      locationName: settings.locationName,
     },
     jobs,
     holds,
@@ -218,8 +222,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
 export async function action({ request }: ActionFunctionArgs) {
   const { session } = await authenticate.admin(request);
   try {
+    const result = await applySettingsAction(
+      session.shop,
+      await request.formData(),
+    );
     return {
-      ...(await applySettingsAction(session.shop, await request.formData())),
+      ...result,
+      preview: result.preview
+        ?.filter((row) => !row.issue)
+        .slice(0, historyPageSize),
+      pricePreview: result.pricePreview
+        ?.filter((row) => !row.issue)
+        .slice(0, historyPageSize),
       error: false,
     };
   } catch (error) {
@@ -244,6 +258,8 @@ export default function Index() {
   const revalidator = useRevalidator();
   const busy = fetcher.state !== "idle";
   const mapping = data.settings.mapping;
+  const warehouseName = data.settings.warehouseName;
+  const locationName = data.settings.locationName;
   const pendingIntent = busy ? fetcher.formData?.get("intent") : null;
   const canEnable = Boolean(
     mapping && data.settings.checkedAt && data.settings.previewAt,
@@ -273,14 +289,15 @@ export default function Index() {
           <SyncActivity enabled={data.settings.enabled} />
         </header>
         <nav className={styles.quickNav} aria-label="Sync sections">
-          <a href="#orders">Paid orders</a>
-          <a href="#inventory">Inventory updates</a>
-          <a href="#prices">Price sync</a>
-          <a href="#price-history">Price history</a>
-          <a href="#corrections">
+          <SectionJump target="orders">Paid orders</SectionJump>
+          <SectionJump target="inventory">Inventory updates</SectionJump>
+          <SectionJump target="products">Product sync</SectionJump>
+          <SectionJump target="prices">Price sync</SectionJump>
+          <SectionJump target="price-history">Price history</SectionJump>
+          <SectionJump target="corrections">
             Corrections{data.holds.length ? ` (${data.holds.length})` : ""}
-          </a>
-          <a href="#setup">Sync settings</a>
+          </SectionJump>
+          <SectionJump target="setup">Sync settings</SectionJump>
         </nav>
 
         <s-section heading="Sync overview">
@@ -367,6 +384,17 @@ export default function Index() {
             </div>
           </dl>
         </s-section>
+
+        <SyncProducts
+          revision={JSON.stringify([
+            data.settings.inventoryMatchAt,
+            data.settings.priceMatchAt,
+            mapping,
+            data.settings.publishing,
+            data.settings.pricePublishing,
+          ])}
+          formatTime={formatTime}
+        />
 
         {data.settings.error && (
           <p className={styles.error} role="alert">
@@ -726,7 +754,11 @@ export default function Index() {
               )}
               {data.settings.checkedAt && (
                 <p className={styles.hint}>
-                  Connections were verified. Test again to check current access.
+                  Last verified{" "}
+                  <time dateTime={data.settings.checkedAt}>
+                    {formatTime(data.settings.checkedAt)}
+                  </time>
+                  .
                 </p>
               )}
               <fetcher.Form method="post">
@@ -768,7 +800,8 @@ export default function Index() {
                       <option value="">Select a warehouse</option>
                       {!warehouses.length && mapping && (
                         <option value={mapping.warehouseId}>
-                          Saved warehouse #{mapping.warehouseId}
+                          {warehouseName ||
+                            `Saved warehouse #${mapping.warehouseId}`}
                         </option>
                       )}
                       {warehouses.map((w) => (
@@ -792,7 +825,8 @@ export default function Index() {
                       <option value="">Select a location</option>
                       {!locations.length && mapping && (
                         <option value={mapping.locationId}>
-                          Saved location {mapping.locationId}
+                          {locationName ||
+                            `Saved location ${mapping.locationId}`}
                         </option>
                       )}
                       {locations.map((l) => (
@@ -860,28 +894,34 @@ export default function Index() {
                   <thead>
                     <tr>
                       <th scope="col">SKU</th>
+                      <th scope="col">Shopify product</th>
+                      <th scope="col">Odoo product</th>
                       <th scope="col">Shopify available</th>
                       <th scope="col">Odoo free stock</th>
                       <th scope="col">Matching status</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {preview.map((row) => (
-                      <tr key={row.variantId}>
-                        <th scope="row">{row.sku || "Missing SKU"}</th>
-                        <td className={styles.number}>{row.shopify}</td>
-                        <td className={styles.number}>{row.odoo ?? "—"}</td>
-                        <td>
-                          {row.error ? (
-                            <span className={styles.errorText}>
-                              {row.error}
-                            </span>
-                          ) : (
-                            <span className={styles.successBadge}>Ready</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {preview
+                      .filter((row) => !row.issue)
+                      .map((row) => (
+                        <tr key={row.variantId}>
+                          <th scope="row">{row.sku || "Missing SKU"}</th>
+                          <td>{row.name || "—"}</td>
+                          <td>{row.odooName || "—"}</td>
+                          <td className={styles.number}>{row.shopify}</td>
+                          <td className={styles.number}>{row.odoo ?? "—"}</td>
+                          <td>
+                            {row.error ? (
+                              <span className={styles.errorText}>
+                                {row.error}
+                              </span>
+                            ) : (
+                              <span className={styles.successBadge}>Ready</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
@@ -1040,24 +1080,28 @@ export default function Index() {
                       </tr>
                     </thead>
                     <tbody>
-                      {pricePreview.map((row) => (
-                        <tr key={row.variantId}>
-                          <th scope="row">{row.sku || "Missing SKU"}</th>
-                          <td className={styles.number}>{row.currentPrice}</td>
-                          <td className={styles.number}>
-                            {row.targetPrice ?? "—"}
-                          </td>
-                          <td>
-                            {row.error ? (
-                              <span className={styles.errorText}>
-                                {row.error}
-                              </span>
-                            ) : (
-                              "Ready"
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {pricePreview
+                        .filter((row) => !row.issue)
+                        .map((row) => (
+                          <tr key={row.variantId}>
+                            <th scope="row">{row.sku || "Missing SKU"}</th>
+                            <td className={styles.number}>
+                              {row.currentPrice}
+                            </td>
+                            <td className={styles.number}>
+                              {row.targetPrice ?? "—"}
+                            </td>
+                            <td>
+                              {row.error ? (
+                                <span className={styles.errorText}>
+                                  {row.error}
+                                </span>
+                              ) : (
+                                "Ready"
+                              )}
+                            </td>
+                          </tr>
+                        ))}
                     </tbody>
                   </table>
                 </div>

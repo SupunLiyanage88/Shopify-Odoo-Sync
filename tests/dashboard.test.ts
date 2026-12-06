@@ -58,6 +58,8 @@ test("the stock preview displays the balances returned by the check action", () 
       {
         variantId: "variant-1",
         sku: "CHECKED-SKU",
+        name: "Shopify variant name",
+        odooName: "Odoo product name",
         shopify: 3,
         odoo: 7,
         error: null,
@@ -66,6 +68,10 @@ test("the stock preview displays the balances returned by the check action", () 
   };
   const html = renderToStaticMarkup(createElement(Dashboard));
   expect(html).toContain("CHECKED-SKU");
+  expect(html).toContain('<th scope="col">Shopify product</th>');
+  expect(html).toContain('<th scope="col">Odoo product</th>');
+  expect(html).toContain("Shopify variant name");
+  expect(html).toContain("Odoo product name");
   expect(html).toContain('aria-label="Stock preview"');
 });
 
@@ -101,6 +107,30 @@ test("the overview includes an accessible live sync activity indicator", () => {
   const html = renderToStaticMarkup(createElement(Dashboard));
   expect(html).toContain('aria-label="Sync activity"');
   expect(html).toContain("Checking worker status");
+});
+
+test("dashboard shortcuts are buttons that reference rendered sections", () => {
+  const html = renderToStaticMarkup(createElement(Dashboard));
+  const shortcuts = html.match(
+    /<nav[^>]*aria-label="Sync sections"[^>]*>(.*?)<\/nav>/,
+  )?.[1];
+  expect(shortcuts).toBeDefined();
+  for (const [id, label] of [
+    ["orders", "Paid orders"],
+    ["inventory", "Inventory updates"],
+    ["products", "Product sync"],
+    ["prices", "Price sync"],
+    ["price-history", "Price history"],
+    ["corrections", "Corrections"],
+    ["setup", "Sync settings"],
+  ]) {
+    expect(shortcuts).toMatch(
+      new RegExp(
+        `<button[^>]*type="button"[^>]*aria-controls="${id}"[^>]*>${label}</button>`,
+      ),
+    );
+    expect(html).toContain(`id="${id}"`);
+  }
 });
 
 test("price history shows the SKU, previous price, currency and confirmed result", () => {
