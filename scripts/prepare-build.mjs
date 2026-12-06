@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 
 const serverless =
-  process.env.NETLIFY === "true" ||
   process.env.VERCEL === "1" ||
   process.argv.includes("--postgres");
 if (serverless)

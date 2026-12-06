@@ -13,6 +13,9 @@ node_modules
 *.db-*
 .tmp
 .git
+.shopify
+.react-router
+.netlify
 .superpowers
 .codex
 .agents

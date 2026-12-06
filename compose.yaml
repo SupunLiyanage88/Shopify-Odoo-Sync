@@ -1,0 +1,49 @@
+x-connector: &connector
+  build: .
+  image: timyinc-connector:local
+  init: true
+  env_file: .env.production
+  restart: unless-stopped
+  logging:
+    driver: local
+
+services:
+  web:
+    <<: *connector
+    environment:
+      PORT: "3000"
+    command: ["sh", "-c", "npm run db:migrate && exec node scripts/serve-oracle.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
+
+  worker:
+    <<: *connector
+    profiles: [sync]
+    command: ["node", "--import", "tsx", "app/sync/worker-entry.ts"]
+    stop_grace_period: 5m
+    depends_on:
+      web:
+        condition: service_healthy
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging:
+      driver: local
+    environment:
+      SHOPIFY_APP_URL: ${SHOPIFY_APP_URL:?Set SHOPIFY_APP_URL in .env.production}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

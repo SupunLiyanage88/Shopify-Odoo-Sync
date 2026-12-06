@@ -1,0 +1,4 @@
+{$SHOPIFY_APP_URL} {
+	encode zstd gzip
+	reverse_proxy web:3000
+}

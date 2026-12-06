@@ -64,17 +64,17 @@ Record order/delivery IDs and quantities. Do not enable production publication u
 
 ## Production hosting
 
-For Netlify, follow the [Netlify deployment instructions](docs/netlify-deployment.md). The app runs in Netlify Functions, and a scheduled function starts the background sync worker every minute.
+For Oracle Cloud Infrastructure, follow the [Oracle Cloud VM deployment guide](docs/oracle-vm-deployment.md). Docker Compose runs the web app, the sync worker, and Caddy for public HTTPS on one VM.
 
 For the Vercel/PostgreSQL deployment, follow [Vercel deployment instructions](docs/vercel-deployment.md). Vercel processes durable jobs through a secured per-minute cron instead of an always-running worker.
 
 Open the existing `odoo-sync` app in the [Shopify Dev Dashboard](https://dev.shopify.com), and copy its Client secret from App settings into `SHOPIFY_API_SECRET` locally or your host's secrets. Verify the Client ID matches `SHOPIFY_API_KEY` and `shopify.app.toml`.
 
-After obtaining a public HTTPS hosting URL, set `SHOPIFY_APP_URL` to that origin, `application_url` in `shopify.app.toml` to the same origin, and `[auth].redirect_urls` to `["https://YOUR-HOST/auth/callback"]` with your actual host. Run `npm run deploy` to release Shopify configuration/scopes/webhooks; this does not upload or host the Node application.
+After the app responds at its public HTTPS origin, set `SHOPIFY_APP_URL` and `application_url` in `shopify.app.toml` to that origin. Set `[auth].redirect_urls` to the same origin with `/auth/callback` appended. Run `npm run deploy -- --config shopify.app.toml` to release Shopify configuration, scopes, and webhooks.
 
 Once the server is running, install from the app's Home → Installs → Install app if it belongs to your store organization. For a Partner-organization app, select Custom distribution and generate an install link for `aea082-3.myshopify.com`. Open that link as the store owner and approve installation, then open `odoo-sync` in Shopify Apps. See [Shopify's installation guidance](https://shopify.dev/docs/apps/launch/distribution/select-distribution-method).
 
-Run the web server and exactly one worker on an always-on HTTPS host with both Supabase URLs in the hosting environment. Use `npm run build`, `npm run setup`, `npm start`, and `npm run worker`. Back up the Supabase database, which contains OAuth tokens and job records. Shopify app configuration deployment is separate from hosting the server.
+Back up the existing Supabase database before cutover. It contains OAuth sessions, sync settings, webhook receipts, and job records.
 
 The worker uses a durable lease and renews it while processing. Jobs are acknowledged after database persistence, not after Odoo processing. Transient safe reads retry with bounded backoff; uncertain writes are reconciled or require review. A deterministic Odoo origin helps recovery but is not an Odoo uniqueness constraint.
 

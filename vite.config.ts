@@ -1,5 +1,4 @@
 import { reactRouter } from "@react-router/dev/vite";
-import netlifyReactRouter from "@netlify/vite-plugin-react-router";
 import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
@@ -49,11 +48,7 @@ export default defineConfig({
       allow: ["app", "node_modules"],
     },
   },
-  plugins: [
-    reactRouter(),
-    tsconfigPaths(),
-    process.env.NETLIFY === "true" && netlifyReactRouter(),
-  ],
+  plugins: [reactRouter(), tsconfigPaths()],
   build: {
     assetsInlineLimit: 0,
   },
