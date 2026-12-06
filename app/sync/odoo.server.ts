@@ -108,7 +108,8 @@ export async function odooCall<T = unknown>(
     )
   )
     throw new SyncError("Odoo URL resolves to a private or invalid address.");
-  if (!process.env.ODOO_API_KEY)
+  const apiKey = process.env.ODOO_API_KEY;
+  if (!apiKey)
     throw new SyncError("Set the Odoo API key in the server environment.");
   let response: Response;
   try {
@@ -118,14 +119,20 @@ export async function odooCall<T = unknown>(
       signal: AbortSignal.timeout(20000),
       headers: {
         "Content-Type": "application/json",
-        Authorization: `bearer ${process.env.ODOO_API_KEY}`,
+        Authorization: `bearer ${apiKey}`,
         ...(process.env.ODOO_DATABASE
           ? { "X-Odoo-Database": process.env.ODOO_DATABASE }
           : {}),
       },
       body: JSON.stringify(args),
     });
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown fetch error";
+    console.error("[Odoo] Request could not be sent", {
+      model,
+      method,
+      error: message.replaceAll(apiKey, "[redacted]").slice(0, 250),
+    });
     throw new SyncError(
       "Odoo connection failed; the result of a stock write may be uncertain.",
       true,
