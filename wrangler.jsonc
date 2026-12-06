@@ -8,6 +8,7 @@
   "assets": { "directory": "./build/cloudflare/client" },
   "vars": {
     "SHOPIFY_APP_URL": "https://shopify-odoo-sync.liyanagesupun10.workers.dev",
+    "ODOO_URL": "https://timyinc.odoo.com",
     "CLOUDFLARE_CONNECTOR": "true",
     "CLOUDFLARE_SYNC_ENABLED": "false",
     "CLOUDFLARE_ALLOW_WRITES": "false",
