@@ -4,8 +4,8 @@ import {
   AppDistribution,
   shopifyApp,
 } from "@shopify/shopify-app-react-router/server";
-import { PrismaSessionStorage } from "@shopify/shopify-app-session-storage-prisma";
 import prisma from "./db.server";
+import sessionStorageAdapter from "./session-storage.server";
 import { assertShop } from "./sync/jobs.server";
 
 const shopify = shopifyApp({
@@ -18,7 +18,7 @@ const shopify = shopifyApp({
   ).split(","),
   appUrl: process.env.SHOPIFY_APP_URL || "",
   authPathPrefix: "/auth",
-  sessionStorage: new PrismaSessionStorage(prisma),
+  sessionStorage: sessionStorageAdapter,
   distribution: AppDistribution.SingleMerchant,
   hooks: {
     afterAuth: async ({ session }) => {

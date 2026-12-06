@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "timyinc-connector",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "assets": { "directory": "./build/cloudflare/client" },
+  "vars": {
+    "CLOUDFLARE_CONNECTOR": "true",
+    "CLOUDFLARE_SYNC_ENABLED": "false",
+    "CLOUDFLARE_ALLOW_WRITES": "false",
+    "LIVE_TEST_CONFIRMED": "false"
+  },
+  "hyperdrive": [
+    {
+      "binding": "DATABASE",
+      // Replace this placeholder with the ID of an uncached Hyperdrive configuration.
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": {
+    "bindings": [{ "name": "SYNC_RUNNER", "class_name": "SyncRunner" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SyncRunner"] }]
+}

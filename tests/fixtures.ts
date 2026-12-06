@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import db from "../app/db.server";
-import { enqueuePaidOrder, workerOwner } from "../app/sync/jobs.server";
+import { enqueuePaidOrder, getWorkerOwner } from "../app/sync/jobs.server";
 type MoveValues = {
   uom_id?: number;
   product_id: number;
@@ -80,10 +80,10 @@ export async function activate() {
     where: { id: "sync" },
     create: {
       id: "sync",
-      owner: workerOwner,
+      owner: getWorkerOwner(),
       expiresAt: new Date(Date.now() + 600000),
     },
-    update: { owner: workerOwner, expiresAt: new Date(Date.now() + 600000) },
+    update: { owner: getWorkerOwner(), expiresAt: new Date(Date.now() + 600000) },
   });
   await db.syncSettings.create({
     data: {

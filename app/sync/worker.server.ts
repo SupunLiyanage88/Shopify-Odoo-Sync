@@ -1,6 +1,6 @@
 import db from "../db.server";
 import { assertExecutionTime, executionDeadline } from "./execution.server";
-import { assertShop, publicError, SyncError, workerOwner } from "./jobs.server";
+import { assertShop, getWorkerOwner, publicError, SyncError } from "./jobs.server";
 import { processOdooDelivery } from "./odoo.server";
 import { publishPrices } from "./prices.server";
 import { publishInventory, reconcileOrders } from "./shopify.server";
@@ -9,6 +9,7 @@ let running = false;
 export async function runSyncCycle(now: Date): Promise<void> {
   if (process.env.VERCEL && process.env.VERCEL_ENV !== "production") return;
   if (running) return;
+  const workerOwner = getWorkerOwner();
   running = true;
   let renewal: ReturnType<typeof setInterval> | undefined;
   let ownsLease = false;
@@ -94,6 +95,7 @@ export async function runSyncCycle(now: Date): Promise<void> {
 export async function startSyncWorker(): Promise<() => Promise<void>> {
   if (!process.env.ALLOWED_SHOP)
     throw new SyncError("Set ALLOWED_SHOP before starting the worker.");
+  const workerOwner = getWorkerOwner();
   const workerId = `worker:${workerOwner}`;
   await db.workerLease.deleteMany({
     where: { id: { startsWith: "worker:" }, expiresAt: { lte: new Date() } },
