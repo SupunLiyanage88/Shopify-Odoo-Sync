@@ -22,25 +22,70 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const params = new URL(request.url).searchParams;
   const kind = params.get("kind") === "price" ? "price" : "inventory";
   const exceptions = params.get("view") === "exceptions";
+  const search = params.get("q")?.trim().slice(0, 100);
   const requestedPage = Number(params.get("page"));
   const pageSize = 25;
 
   const payload = await db.$transaction(
     async (tx) => {
-      const settings = await tx.syncSettings.findUnique({ where: { shop } });
-      const scope = { shop, kind };
-      const counts = await tx.syncVariant.groupBy({
-        by: ["issue"],
-        where: scope,
-        _count: { _all: true },
+      const settings = await tx.syncSettings.findUnique({
+        where: { shop },
+        select: {
+          enabled: true,
+          publishing: true,
+          pricePublishing: true,
+          inventoryCatalogAt: true,
+          priceCatalogAt: true,
+          inventoryCatalogCounts: true,
+          priceCatalogCounts: true,
+          error: true,
+          priceError: true,
+        },
       });
-      const matched =
-        counts.find(({ issue }) => issue === null)?._count._all ?? 0;
-      const issueCounts = Object.fromEntries(
-        counts.flatMap(({ issue, _count }) =>
-          issue === null ? [] : [[issue, _count._all]],
-        ),
-      );
+      const observedAt =
+        kind === "price"
+          ? settings?.priceCatalogAt
+          : settings?.inventoryCatalogAt;
+      const saved =
+        kind === "price"
+          ? settings?.priceCatalogCounts
+          : settings?.inventoryCatalogCounts;
+      const contains = search?.replace(/[\\%_]/g, "\\$&");
+      const textFilter = { contains, mode: "insensitive" } as const;
+      const scope = {
+        shop,
+        kind,
+        ...(contains && {
+          OR: [
+            { sku: textFilter },
+            { name: textFilter },
+            { odooName: textFilter },
+          ],
+        }),
+      };
+      const counts: Record<string, number> =
+        !search &&
+        observedAt &&
+        saved &&
+        typeof saved === "object" &&
+        !Array.isArray(saved) &&
+        typeof saved.matched === "number"
+          ? Object.fromEntries(
+              Object.entries(saved).filter(
+                (entry): entry is [string, number] =>
+                  typeof entry[1] === "number",
+              ),
+            )
+          : Object.fromEntries(
+              (
+                await tx.syncVariant.groupBy({
+                  by: ["issue"],
+                  where: scope,
+                  _count: { _all: true },
+                })
+              ).map(({ issue, _count }) => [issue ?? "matched", _count._all]),
+            );
+      const { matched = 0, ...issueCounts } = counts;
       const total = exceptions
         ? Object.values(issueCounts).reduce((a, b) => a + b, 0)
         : matched;
@@ -107,10 +152,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         pages,
         matched,
         issueCounts,
-        observedAt:
-          kind === "price"
-            ? settings?.priceCatalogAt
-            : settings?.inventoryCatalogAt,
+        observedAt,
         enabled: Boolean(
           settings?.enabled &&
           (kind === "price" ? settings.pricePublishing : settings.publishing),

@@ -3,6 +3,8 @@ import { expect, test, vi } from "vitest";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../app/shopify.server";
 import db from "../app/db.server";
+import { loader as productLoader } from "../app/routes/app.sync-products";
+import { saveCatalog } from "../app/sync/catalog.server";
 import * as shopifySync from "../app/sync/shopify.server";
 import * as odooSync from "../app/sync/odoo.server";
 import { action } from "../app/routes/webhooks.orders";
@@ -106,13 +108,180 @@ test("the dashboard restores match counts and can reach older updates", async ()
     inventoryMatchCount: 12,
     priceMatchCount: 0,
   });
-  expect(first.pricePublishes).toHaveLength(25);
-  expect(first.priceHistory.older).toBe(
-    "?host=shopify&priceBefore=price-01#price-history",
+  expect(first.pricePublishes).toEqual([]);
+  const price = await load("/app?host=shopify&view=activity&activity=prices");
+  expect(price.pricePublishes).toHaveLength(25);
+  expect(price.priceHistory.older).toBe(
+    "?host=shopify&view=activity&activity=prices&before=price-01",
   );
-  const older = await load(first.priceHistory.older!);
+  const older = await load(price.priceHistory.older!);
   expect(older.pricePublishes.map((entry) => entry.id)).toEqual(["price-00"]);
-  expect(older.priceHistory.latest).toBe("?host=shopify#price-history");
+  expect(older.priceHistory.latest).toBe(
+    "?host=shopify&view=activity&activity=prices",
+  );
+});
+
+test("overview counts only current publish failures and activity fetches one order's details", async () => {
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  const load = (query: string) =>
+    appLoader({
+      request: new Request(`https://app.example.com/app${query}`),
+      params: {},
+      context: {},
+    } as LoaderFunctionArgs);
+  const paidAt = new Date("2026-11-26T00:00:00.000Z");
+  const order = await db.syncJob.create({
+    data: {
+      shop,
+      orderId: "42",
+      paidAt,
+      status: "review",
+      lines: [{ sku: "DETAIL-ONLY" }],
+      mapping: { warehouseId: 2, locationId: "location-3" },
+    },
+  });
+  const publish = {
+    shop,
+    previous: "20.00",
+    target: "25.00",
+    currency: "USD",
+    createdAt: paidAt,
+  };
+  await db.pricePublish.createMany({
+    data: [
+      {
+        ...publish,
+        id: "price-01",
+        variantId: "variant-1",
+        status: "conflict",
+      },
+      { ...publish, id: "price-02", variantId: "variant-1", status: "synced" },
+      {
+        ...publish,
+        id: "price-03",
+        variantId: "variant-2",
+        status: "uncertain",
+      },
+    ],
+  });
+  const queryRaw = db.$queryRaw.bind(db);
+  const readOverview = vi.spyOn(db, "$queryRaw").mockImplementation(queryRaw);
+  const overview = await load("");
+  expect(readOverview).toHaveBeenCalledTimes(1);
+  expect(overview.overview).toMatchObject({ orders: 1, prices: 1 });
+  expect(overview.jobs).toEqual([]);
+  expect(overview.pricePublishes).toEqual([]);
+  const activity = await load("?view=activity&activity=orders&filter=issues");
+  expect(activity.jobs[0]).toMatchObject({ id: order.id });
+  expect(JSON.stringify(activity)).not.toContain("DETAIL-ONLY");
+  const expanded = await load(
+    `?view=activity&activity=orders&order=${order.id}`,
+  );
+  expect(expanded.details?.lines).toEqual([{ sku: "DETAIL-ONLY" }]);
+  const issues = await load("?view=activity&activity=prices&filter=issues");
+  expect(issues.pricePublishes.map(({ id }) => id)).toEqual(["price-03"]);
+});
+
+test("catalog search filters matches and exceptions and supports a legacy scan", async () => {
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  const load = async (query: string) =>
+    (
+      await productLoader({
+        request: new Request(
+          `https://app.example.com/app/sync-products${query}`,
+        ),
+        params: {},
+        context: {},
+      } as LoaderFunctionArgs)
+    ).json();
+  const observedAt = new Date("2026-11-26T00:00:00.000Z");
+  await db.syncSettings.create({
+    data: { shop, inventoryCatalogAt: observedAt },
+  });
+  await db.syncVariant.create({
+    data: {
+      shop,
+      kind: "inventory",
+      variantId: "legacy",
+      sku: "LEGACY",
+      status: "aligned",
+      observedAt,
+    },
+  });
+  expect(await load("")).toMatchObject({ matched: 1, issueCounts: {} });
+  const nextScan = new Date("2026-11-26T00:01:00.000Z");
+  await saveCatalog(shop, "inventory", nextScan, {}, {}, [
+    { variantId: "variant-1", sku: "100%BLUE", status: "aligned" },
+    {
+      variantId: "variant-2",
+      sku: "100-GREEN",
+      odooName: "Green shirt",
+      status: "aligned",
+    },
+    {
+      variantId: "variant-3",
+      name: "Blue shirt",
+      issue: "missing_sku",
+      status: "skipped",
+    },
+  ]);
+  const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
+  expect(settings.inventoryCatalogCounts).toEqual({
+    matched: 2,
+    missing_sku: 1,
+  });
+  expect(await load("")).toMatchObject({
+    matched: 2,
+    issueCounts: { missing_sku: 1 },
+  });
+  expect(await load("?q=100%25")).toMatchObject({
+    matched: 1,
+    rows: [{ variantId: "variant-1" }],
+  });
+  expect(await load("?q=green+shirt")).toMatchObject({
+    matched: 1,
+    rows: [{ variantId: "variant-2" }],
+  });
+  expect(await load("?q=blue&view=exceptions")).toMatchObject({
+    matched: 1,
+    issueCounts: { missing_sku: 1 },
+    rows: [{ variantId: "variant-3" }],
+  });
+});
+
+test("clearing the last correction on a page preserves the next correction", async () => {
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  const load = (query: string) =>
+    appLoader({
+      request: new Request(new URL(query, "https://app.example.com/app")),
+      params: {},
+      context: {},
+    } as LoaderFunctionArgs);
+  const createdAt = new Date("2026-11-26T00:00:00.000Z");
+  await db.productReview.createMany({
+    data: Array.from({ length: 26 }, (_, i) => ({
+      id: `hold-${String(i).padStart(2, "0")}`,
+      shop,
+      eventKey: `refund-${i}`,
+      orderId: String(i),
+      reason: "Review refunded item",
+      createdAt,
+    })),
+  });
+  const first = await load("?view=activity&activity=corrections");
+  expect(first.holds).toHaveLength(25);
+  await db.productReview.update({
+    where: { id: "hold-24" },
+    data: { clearedAt: new Date() },
+  });
+  const older = await load(first.correctionHistory.older!);
+  expect(older.holds.map(({ id }) => id)).toEqual(["hold-25"]);
 });
 
 test("unauthenticated setup mutation cannot enable sync", async () => {

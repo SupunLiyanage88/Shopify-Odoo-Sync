@@ -64,11 +64,6 @@
   color: #fff;
   overflow-wrap: anywhere;
 }
-.eyebrow {
-  color: #b9e3d4;
-  font-size: 12px;
-  font-weight: 650;
-}
 .muted,
 .hint {
   color: var(--muted);
@@ -78,8 +73,7 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.quickNav a,
-.quickNav button {
+.quickNav a {
   display: inline-flex;
   min-height: 44px;
   align-items: center;
@@ -92,26 +86,33 @@
   font-weight: 600;
   text-decoration: none;
 }
-.quickNav button,
-.sectionLink {
-  cursor: pointer;
-}
-.quickNav a:hover,
-.quickNav button:hover {
+.quickNav a[aria-current="page"],
+.quickNav a:hover {
   background: var(--green-bg);
 }
-.sectionLink {
+.quickNav a[aria-current="page"] {
+  border-color: var(--green);
+}
+.attentionList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+  margin: 0;
   padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--green);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  list-style: none;
+}
+.attentionList a {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 12px;
   margin: 0;
 }
@@ -392,26 +393,9 @@
   color: var(--muted);
   margin-bottom: 16px;
 }
-.orderDetails {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.orderDetails summary {
-  cursor: pointer;
-  min-height: 44px;
-  padding: 10px 14px;
-  color: var(--green);
-  font-weight: 650;
-}
-.orderDetails summary:hover {
-  background: var(--green-bg);
-  border-radius: 9px;
-}
 .detailBody {
   display: grid;
   gap: 6px;
-  padding: 0 14px 14px;
 }
 .products {
   display: grid;
@@ -510,6 +494,17 @@
   align-items: center;
   gap: 0.5rem;
   margin-block: 0.75rem;
+}
+
+.productSearch input {
+  min-width: 0;
+  flex: 1 1 220px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
 }
 
 .catalogControls button {

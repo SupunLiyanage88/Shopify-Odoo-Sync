@@ -9,7 +9,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const now = new Date();
   const [run, worker] = await Promise.all([
     db.workerLease.findFirst({
-      where: { id: "sync", expiresAt: { gt: now }, deadlineAt: { not: null } },
+      where: { id: "sync", expiresAt: { gt: now } },
       select: { deadlineAt: true },
     }),
     db.workerLease.findFirst({
@@ -20,6 +20,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return Response.json(
     {
       state: run || worker ? "running" : "stopped",
+      ...(run && { activeCycle: true }),
       ...(run?.deadlineAt && {
         deadlineAt: run.deadlineAt.toISOString(),
         remainingMs: Math.max(0, run.deadlineAt.getTime() - now.getTime()),

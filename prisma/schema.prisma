@@ -26,6 +26,7 @@ model SyncSettings {
   priceMatchCount Int?
   priceMatchAt DateTime?
   priceCatalogAt DateTime?
+  priceCatalogCounts Json?
   mapping Json?
   warehouseName String?
   locationName String?
@@ -36,6 +37,7 @@ model SyncSettings {
   inventoryMatchCount Int?
   inventoryMatchAt DateTime?
   inventoryCatalogAt DateTime?
+  inventoryCatalogCounts Json?
   heartbeat DateTime?
   error String?
 }
@@ -60,6 +62,8 @@ model SyncJob {
   updatedAt DateTime @updatedAt
   @@unique([shop, orderId])
   @@index([shop, status, nextAttempt])
+  @@index([shop, paidAt, id])
+  @@index([shop, status, updatedAt])
 }
 
 model WebhookReceipt {
@@ -81,6 +85,7 @@ model ProductReview {
   clearedAt DateTime?
   createdAt DateTime @default(now())
   @@unique([shop, eventKey])
+  @@index([shop, clearedAt, createdAt, id])
 }
 
 model InventoryPublish {
@@ -97,6 +102,8 @@ model InventoryPublish {
   updatedAt DateTime @updatedAt
   @@index([shop, inventoryItemId, status])
   @@index([shop, createdAt, id])
+  @@index([shop, inventoryItemId, createdAt, id], map: "InventoryPublish_latest_item_idx")
+  @@index([shop, status, updatedAt])
 }
 
 model SyncVariant {
@@ -135,6 +142,8 @@ model PricePublish {
   @@index([shop, createdAt, id])
   @@index([shop, variantId, status, createdAt])
   @@index([shop, variantId, catalogAt])
+  @@index([shop, variantId, createdAt, id], map: "PricePublish_latest_variant_idx")
+  @@index([shop, status, updatedAt])
 }
 
 model WorkerLease {

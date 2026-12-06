@@ -93,7 +93,9 @@ test("older blocked deductions retain their retry control after newer orders arr
     session: { shop },
   } as never);
   const result = await loader({
-    request: new Request("https://app.example.com/app"),
+    request: new Request(
+      "https://app.example.com/app?view=activity&activity=orders&filter=issues",
+    ),
     params: {},
     context: {},
   } as LoaderFunctionArgs);

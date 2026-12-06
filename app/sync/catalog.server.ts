@@ -17,6 +17,11 @@ export async function saveCatalog(
   data: Prisma.SyncSettingsUpdateManyMutationInput,
   rows: CatalogRow[],
 ) {
+  const counts: Record<string, number> = { matched: 0 };
+  for (const { issue } of rows) {
+    const key = issue ?? "matched";
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
   const dateGuard =
     kind === "inventory"
       ? [
@@ -33,8 +38,14 @@ export async function saveCatalog(
               ...data,
               inventoryMatchAt: observedAt,
               inventoryCatalogAt: observedAt,
+              inventoryCatalogCounts: counts,
             }
-          : { ...data, priceMatchAt: observedAt, priceCatalogAt: observedAt },
+          : {
+              ...data,
+              priceMatchAt: observedAt,
+              priceCatalogAt: observedAt,
+              priceCatalogCounts: counts,
+            },
     });
     if (!saved.count) return false;
     await tx.syncVariant.deleteMany({ where: { shop, kind } });
