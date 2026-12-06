@@ -64,11 +64,6 @@
   color: #fff;
   overflow-wrap: anywhere;
 }
-.eyebrow {
-  color: #b9e3d4;
-  font-size: 12px;
-  font-weight: 650;
-}
 .muted,
 .hint {
   color: var(--muted);
@@ -86,15 +81,38 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   background: #fff;
+  color: var(--green);
+  font: inherit;
   font-weight: 600;
   text-decoration: none;
 }
+.quickNav a[aria-current="page"],
 .quickNav a:hover {
   background: var(--green-bg);
 }
+.quickNav a[aria-current="page"] {
+  border-color: var(--green);
+}
+.attentionList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.attentionList a {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
 .metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 12px;
   margin: 0;
 }
@@ -111,6 +129,11 @@
 .syncActivity[data-running="true"] {
   color: #ddffed;
   background: #1c5345;
+}
+.intro .runCountdown {
+  margin: 6px 12px 0;
+  color: #e6f5f0;
+  font-variant-numeric: tabular-nums;
 }
 .syncIcon {
   flex-shrink: 0;
@@ -370,26 +393,9 @@
   color: var(--muted);
   margin-bottom: 16px;
 }
-.orderDetails {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.orderDetails summary {
-  cursor: pointer;
-  min-height: 44px;
-  padding: 10px 14px;
-  color: var(--green);
-  font-weight: 650;
-}
-.orderDetails summary:hover {
-  background: var(--green-bg);
-  border-radius: 9px;
-}
 .detailBody {
   display: grid;
   gap: 6px;
-  padding: 0 14px 14px;
 }
 .products {
   display: grid;
@@ -467,17 +473,8 @@
   .intro {
     align-items: flex-start;
   }
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .metrics > div:last-child {
-    grid-column: 1 / -1;
-  }
   .metrics dd {
     margin: 6px 0 0;
-  }
-  .metrics .metricDetail {
-    display: none;
   }
   .productBalances {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -490,4 +487,50 @@
   .table td {
     padding: 10px 12px;
   }
+}
+.catalogControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+
+.productSearch input {
+  min-width: 0;
+  flex: 1 1 220px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+}
+
+.catalogControls button {
+  padding: 0.375rem 0.75rem;
+  border: 1px solid #8a8a8a;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.catalogControls button[aria-pressed="true"] {
+  background: #303030;
+  border-color: #303030;
+  color: #fff;
+}
+
+.catalogControls button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.catalogDetail {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 400;
 }

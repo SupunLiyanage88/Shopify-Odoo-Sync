@@ -5,7 +5,7 @@ import { authenticate } from "../app/shopify.server";
 import db from "../app/db.server";
 import { loader } from "../app/routes/app.sync-status";
 import { startSyncWorker } from "../app/sync/worker.server";
-import { activate, shop } from "./fixtures";
+import { shop } from "./fixtures";
 
 const args = {
   request: new Request("https://app.example.com/app/sync-status"),
@@ -14,7 +14,6 @@ const args = {
 } as LoaderFunctionArgs;
 
 test("activity follows a worker heartbeat and stops when it ends or expires", async () => {
-  await activate();
   vi.mocked(authenticate.admin).mockResolvedValue({
     session: { shop },
   } as never);
@@ -74,6 +73,31 @@ test("another live worker keeps activity running after a worker expires", async 
     ],
   });
   expect(await (await loader(args)).json()).toEqual({ state: "running" });
+});
+
+test("a scheduled run exposes its active cycle and actual cutoff until the lease is released", async () => {
+  vi.mocked(authenticate.admin).mockResolvedValue({
+    session: { shop },
+  } as never);
+  const deadlineAt = new Date(Date.now() + 600_000);
+  await db.workerLease.create({
+    data: {
+      id: "sync",
+      owner: "scheduled",
+      expiresAt: new Date(Date.now() + 90_000),
+      deadlineAt,
+    },
+  });
+  expect(await (await loader(args)).json()).toMatchObject({
+    state: "running",
+    activeCycle: true,
+    deadlineAt: deadlineAt.toISOString(),
+  });
+  await db.workerLease.update({
+    where: { id: "sync" },
+    data: { expiresAt: new Date(0) },
+  });
+  expect(await (await loader(args)).json()).toEqual({ state: "stopped" });
 });
 
 test("status requires authentication and the configured shop", async () => {

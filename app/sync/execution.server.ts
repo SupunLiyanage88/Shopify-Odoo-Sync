@@ -17,8 +17,11 @@ export function withExecutionDeadline<T>(
 ): Promise<T> {
   return deadline.run(end, work);
 }
+export function executionDeadline() {
+  return deadline.getStore();
+}
 export function assertExecutionTime(): void {
-  const end = deadline.getStore();
+  const end = executionDeadline();
   if (end !== undefined && Date.now() >= end)
     throw new ExecutionDeadlineError();
 }

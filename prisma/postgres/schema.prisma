@@ -24,11 +24,21 @@ model SyncSettings {
   pricePreviewAt DateTime?
   priceUpdatedAt DateTime?
   priceError String?
+  priceMatchCount Int?
+  priceMatchAt DateTime?
+  priceCatalogAt DateTime?
+  priceCatalogCounts Json?
   mapping Json?
+  warehouseName String?
+  locationName String?
   activatedAt DateTime?
   checkpoint DateTime?
   checkedAt DateTime?
   previewAt DateTime?
+  inventoryMatchCount Int?
+  inventoryMatchAt DateTime?
+  inventoryCatalogAt DateTime?
+  inventoryCatalogCounts Json?
   heartbeat DateTime?
   error String?
 }
@@ -53,6 +63,8 @@ model SyncJob {
   updatedAt DateTime @updatedAt
   @@unique([shop, orderId])
   @@index([shop, status, nextAttempt])
+  @@index([shop, paidAt, id])
+  @@index([shop, status, updatedAt])
 }
 
 model WebhookReceipt {
@@ -74,12 +86,14 @@ model ProductReview {
   clearedAt DateTime?
   createdAt DateTime @default(now())
   @@unique([shop, eventKey])
+  @@index([shop, clearedAt, createdAt, id])
 }
 
 model InventoryPublish {
   id String @id
   shop String
   inventoryItemId String
+  sku String?
   locationId String
   expected Int
   target Int
@@ -88,12 +102,56 @@ model InventoryPublish {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([shop, inventoryItemId, status])
+  @@index([shop, createdAt, id])
+  @@index([shop, inventoryItemId, createdAt, id], map: "InventoryPublish_latest_item_idx")
+  @@index([shop, status, updatedAt])
+}
+
+model SyncVariant {
+  shop       String
+  kind       String
+  variantId  String
+  sku        String?
+  name       String?
+  odooName   String?
+  issue      String?
+  status     String
+  source     String?
+  current    String?
+  target     String?
+  currency   String?
+  error      String?
+  observedAt DateTime
+
+  @@id([shop, kind, variantId])
+  @@index([shop, kind, issue, variantId])
+}
+
+model PricePublish {
+  id String @id @default(cuid())
+  shop String
+  variantId String
+  sku String?
+  previous String
+  target String
+  currency String
+  catalogAt DateTime?
+  status String @default("pending")
+  error String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([shop, createdAt, id])
+  @@index([shop, variantId, status, createdAt])
+  @@index([shop, variantId, catalogAt])
+  @@index([shop, variantId, createdAt, id], map: "PricePublish_latest_variant_idx")
+  @@index([shop, status, updatedAt])
 }
 
 model WorkerLease {
   id String @id
   owner String
   expiresAt DateTime
+  deadlineAt DateTime?
 }
 
 model Session {

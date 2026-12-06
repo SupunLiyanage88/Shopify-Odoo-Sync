@@ -31,6 +31,18 @@ test("warehouse free stock is published without double subtracting processed com
     changeFromQuantity: 8,
     locationId: "gid://shopify/Location/5",
   });
+  expect(
+    await db.syncVariant.findFirst({ where: { shop, kind: "inventory" } }),
+  ).toMatchObject({
+    sku: "SKU-1",
+    status: "synced",
+    name: "Shopify item",
+    odooName: "Item",
+    source: "9",
+    current: "9",
+    target: "9",
+    issue: null,
+  });
 });
 test("unpaid commitments remain excluded from sellable Odoo stock", async () => {
   const s = fakeShopify();

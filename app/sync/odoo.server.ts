@@ -294,7 +294,11 @@ export async function readSalesPrices(skus: string[], mapping: Mapping) {
 export async function resolveProducts(
   skus: string[],
   mapping: Mapping,
-  onInvalidSku?: (sku: string, error: SyncError) => void,
+  onInvalidSku?: (
+    sku: string,
+    error: SyncError,
+    issue: "no_match" | "duplicate_sku" | "ineligible",
+  ) => void,
 ): Promise<Map<string, Product>> {
   if (skus.some((s) => !s.trim()))
     throw new SyncError(
@@ -380,7 +384,15 @@ export async function resolveProducts(
     }
     if (error) {
       if (!onInvalidSku) throw error;
-      onInvalidSku(sku, error);
+      onInvalidSku(
+        sku,
+        error,
+        matches.length === 0
+          ? "no_match"
+          : matches.length > 1
+            ? "duplicate_sku"
+            : "ineligible",
+      );
     } else {
       result.set(sku, p);
     }

@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import db from "../db.server";
 import {
+  saveCatalog,
+  type CatalogIssue,
+  type CatalogRow,
+} from "./catalog.server";
+import {
   assertExecutionTime,
   ExecutionDeadlineError,
 } from "./execution.server";
@@ -55,6 +60,7 @@ type Order = {
 };
 type InventoryVariant = {
   id: string;
+  displayName?: string;
   sku: string | null;
   inventoryItem: {
     id: string;
@@ -299,7 +305,7 @@ async function loadInventoryVariants(
 ): Promise<InventoryVariant[]> {
   const variants = await pages<InventoryVariant>(
     shop,
-    `query InventorySnapshot($cursor:String,$location:ID!){productVariants(first:100,after:$cursor){nodes{id sku inventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available","committed","reserved"]){name quantity}}}}pageInfo{hasNextPage endCursor}}}`,
+    `query InventorySnapshot($cursor:String,$location:ID!){productVariants(first:100,after:$cursor){nodes{id displayName sku inventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available","committed","reserved"]){name quantity}}}}pageInfo{hasNextPage endCursor}}}`,
     "productVariants",
     { location: locationId },
   );
@@ -463,6 +469,9 @@ export async function inventoryPreview(shop: string): Promise<
     shopify: number;
     odoo: number | null;
     error: string | null;
+    name?: string;
+    odooName?: string;
+    issue?: CatalogIssue;
   }[]
 > {
   const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
@@ -476,29 +485,32 @@ export async function inventoryPreview(shop: string): Promise<
     seen.add(sku);
   }
   const skus = [...seen].filter((sku) => !duplicates.has(sku));
-  const balances = new Map<string, number>();
-  const errors = new Map<string, string>();
+  const matches = new Map<string, { odoo: number | null; odooName: string }>();
+  const errors = new Map<string, { error: string; issue: CatalogIssue }>();
   const batchSize = 200;
   for (let start = 0; start < skus.length; start += batchSize) {
     const products = await resolveProducts(
       skus.slice(start, start + batchSize),
       mapping,
-      (sku, error) => errors.set(sku, error.message),
+      (sku, error, issue) => errors.set(sku, { error: error.message, issue }),
     );
     for (const [sku, product] of products) {
-      if (Number.isSafeInteger(product.free_qty)) {
-        balances.set(sku, Math.max(0, product.free_qty));
-      } else {
-        errors.set(
-          sku,
-          "Fractional or invalid free stock requires manual review.",
-        );
+      const odoo = Number.isSafeInteger(product.free_qty)
+        ? Math.max(0, product.free_qty)
+        : null;
+      matches.set(sku, { odoo, odooName: product.name });
+      if (odoo === null) {
+        errors.set(sku, {
+          error: "Fractional or invalid free stock requires manual review.",
+          issue: "ineligible",
+        });
       }
     }
   }
   return variants.map((variant) => {
     const base = {
       variantId: variant.id,
+      name: variant.displayName,
       sku: variant.sku || "(missing SKU)",
       shopify: quantity(variant, "available"),
     };
@@ -506,18 +518,23 @@ export async function inventoryPreview(shop: string): Promise<
       return {
         ...base,
         odoo: null,
-        error: "Missing or duplicate Shopify SKU. Correct the match before syncing this product.",
+        issue: !variant.sku?.trim() ? "missing_sku" : "duplicate_sku",
+        error:
+          "Missing or duplicate Shopify SKU. Correct the match before syncing this product.",
       };
     }
     return {
       ...base,
-      odoo: balances.get(variant.sku) ?? null,
-      error: errors.get(variant.sku) ?? null,
+      odoo: null,
+      error: null,
+      ...matches.get(variant.sku),
+      ...errors.get(variant.sku),
     };
   });
 }
 
 export async function publishInventory(shop: string): Promise<void> {
+  const observedAt = new Date();
   try {
     const settings = await db.syncSettings.findUniqueOrThrow({
       where: { shop },
@@ -625,13 +642,44 @@ export async function publishInventory(shop: string): Promise<void> {
         "Shopify commitments changed before publishing. Retry next cycle.",
       );
     let errors = 0;
+    let inventoryMatchCount = 0;
+    const rows: CatalogRow[] = [];
     for (const variant of snapshot.variants) {
       assertExecutionTime();
+      const expected = quantity(variant, "available");
+      const row: CatalogRow = {
+        variantId: variant.id,
+        name: variant.displayName,
+        sku: variant.sku,
+        current: String(expected),
+        issue: "unchecked",
+        status: "blocked",
+      };
+      rows.push(row);
       try {
-        if (!variant.sku || duplicateSkus.has(variant.sku))
-          throw new SyncError(
-            "Missing or duplicate Shopify SKU; publication blocked.",
-          );
+        if (!variant.sku?.trim() || duplicateSkus.has(variant.sku)) {
+          row.issue = !variant.sku?.trim() ? "missing_sku" : "duplicate_sku";
+          row.status = "skipped";
+          row.error = "Missing or duplicate Shopify SKU.";
+          continue;
+        }
+        const products = await resolveProducts(
+          [variant.sku],
+          mapping,
+          (_sku, error, issue) => {
+            row.issue = issue;
+            row.error = error.message;
+          },
+        );
+        const product = products.get(variant.sku);
+        if (!product) {
+          row.status = "skipped";
+          continue;
+        }
+        row.issue = null;
+        row.odooName = product.name;
+        if (Number.isSafeInteger(product.free_qty))
+          row.source = String(product.free_qty);
         if (holds.some((h) => h.sku === variant.sku))
           throw new SyncError(
             `SKU ${variant.sku}: manual Odoo correction awaits review.`,
@@ -656,19 +704,19 @@ export async function publishInventory(shop: string): Promise<void> {
           throw new SyncError(
             `SKU ${variant.sku}: Shopify commitments cannot be reconciled.`,
           );
-        const products = await resolveProducts([variant.sku], mapping);
-        const stock = await readSellableStock(
-          [products.get(variant.sku)!.id],
-          settings,
-        );
+        const stock = await readSellableStock([product.id], settings);
+        const free = stock.get(product.id)!;
         const target = Math.max(
           0,
-          stock.get(products.get(variant.sku)!.id)! -
-            commitment.unaccounted -
-            quantity(variant, "reserved"),
+          free - commitment.unaccounted - quantity(variant, "reserved"),
         );
-        const expected = quantity(variant, "available");
-        if (target === expected) continue;
+        row.source = String(free);
+        row.target = String(target);
+        if (target === expected) {
+          row.status = "aligned";
+          inventoryMatchCount++;
+          continue;
+        }
         await assertWritable(shop);
         const current = await db.syncSettings.findUniqueOrThrow({
           where: { shop },
@@ -709,6 +757,7 @@ export async function publishInventory(shop: string): Promise<void> {
             id,
             shop,
             inventoryItemId: variant.inventoryItem.id,
+            sku: variant.sku,
             locationId: mapping.locationId,
             expected,
             target,
@@ -766,11 +815,19 @@ export async function publishInventory(shop: string): Promise<void> {
                 : null,
             },
           });
-          if (!failed)
+          if (!failed) {
+            row.status = "synced";
+            row.current = String(target);
+            inventoryMatchCount++;
             variant.inventoryItem.inventoryLevel!.quantities.find(
               (q) => q.name === "available",
             )!.quantity = target;
-          if (failed) errors++;
+          }
+          if (failed) {
+            row.status = "conflict";
+            row.error = "Shopify rejected the inventory update.";
+            errors++;
+          }
         } catch (error) {
           if (error instanceof SyncError && error.rejected) {
             await db.inventoryPublish.update({
@@ -783,6 +840,8 @@ export async function publishInventory(shop: string): Promise<void> {
             where: { id },
             data: { status: "uncertain", error: publicError(error) },
           });
+          row.status = "uncertain";
+          row.error = publicError(error);
           await recordReview(
             shop,
             `publish:${id}`,
@@ -795,11 +854,13 @@ export async function publishInventory(shop: string): Promise<void> {
       } catch (error) {
         if (error instanceof ExecutionDeadlineError) throw error;
         errors++;
+        row.error = publicError(error);
         await db.inventoryPublish.create({
           data: {
             id: randomUUID(),
             shop,
             inventoryItemId: variant.inventoryItem.id,
+            sku: variant.sku,
             locationId: mapping.locationId,
             expected: quantity(variant, "available"),
             target: quantity(variant, "available"),
@@ -809,14 +870,25 @@ export async function publishInventory(shop: string): Promise<void> {
         });
       }
     }
-    await db.syncSettings.update({
-      where: { shop },
-      data: {
+    await saveCatalog(
+      shop,
+      "inventory",
+      observedAt,
+      {
+        installed: true,
+        enabled: true,
+        publishing: true,
+        checkedAt: settings.checkedAt,
+        mapping: { equals: { ...mapping } },
+      },
+      {
+        inventoryMatchCount,
         error: errors
           ? "Some products are blocked. Review the inventory update log."
           : null,
       },
-    });
+      rows,
+    );
   } catch (error) {
     if (error instanceof ExecutionDeadlineError) throw error;
     await db.syncSettings.update({

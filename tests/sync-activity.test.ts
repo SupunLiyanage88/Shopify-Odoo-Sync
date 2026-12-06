@@ -20,11 +20,23 @@ vi.mock("react", async (importOriginal) => ({
   },
 }));
 
+class FakeDocument extends EventTarget {
+  hidden = false;
+
+  setHidden(hidden: boolean) {
+    this.hidden = hidden;
+    this.dispatchEvent(new Event("visibilitychange"));
+  }
+}
+
+let page: FakeDocument;
 let cleanup: (() => void) | undefined;
 const render = () => renderToStaticMarkup(createElement(SyncActivity));
 beforeEach(() => {
   hooks.activity = { state: "checking" };
   vi.useFakeTimers();
+  page = new FakeDocument();
+  vi.stubGlobal("document", page);
   vi.stubGlobal("window", { location: { search: "?shop=test.myshopify.com" } });
 });
 afterEach(() => {
@@ -37,10 +49,14 @@ afterEach(() => {
 test("polling starts and stops motion with actual activity and recovers from failure", async () => {
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ state: "running" }))
+    .mockResolvedValueOnce(
+      Response.json({ state: "running", activeCycle: true }),
+    )
     .mockResolvedValueOnce(Response.json({ state: "stopped" }))
     .mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValueOnce(Response.json({ state: "running" }))
+    .mockResolvedValueOnce(
+      Response.json({ state: "running", activeCycle: true }),
+    )
     .mockResolvedValueOnce(Response.json({ state: "stopped" }));
   vi.stubGlobal("fetch", fetch);
   render();
@@ -50,20 +66,22 @@ test("polling starts and stops motion with actual activity and recovers from fai
   expect(render()).toContain("Worker running");
   await vi.advanceTimersByTimeAsync(2000);
   expect(render()).toContain('data-running="false"');
-  expect(render()).toContain("Worker stopped");
-  await vi.advanceTimersByTimeAsync(2000);
+  expect(render()).toContain("Waiting for next scheduled run");
+  await vi.advanceTimersByTimeAsync(14999);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
   expect(render()).toContain('data-running="false"');
   expect(render()).toContain("Worker status unavailable");
-  await vi.advanceTimersByTimeAsync(2000);
+  await vi.advanceTimersByTimeAsync(30000);
   expect(render()).toContain('data-running="true"');
   expect(render()).toContain("Worker running");
   await vi.advanceTimersByTimeAsync(2000);
   expect(render()).toContain('data-running="false"');
-  expect(render()).toContain("Worker stopped");
+  expect(render()).toContain("Waiting for next scheduled run");
 });
 
 test.each([
-  () => Response.json({ state: "running" }, { status: 503 }),
+  () => Response.json({ state: "running", activeCycle: true }, { status: 503 }),
   () => Response.json({ state: "invalid" }),
   () => new Response("<html>Login</html>"),
 ])("failed or invalid status responses stop motion", async (response) => {
@@ -112,8 +130,25 @@ test("a response arriving after unmount cannot restart motion", async () => {
   cleanup = hooks.effect!();
   cleanup();
   cleanup = undefined;
-  respond!(Response.json({ state: "running" }));
+  respond!(Response.json({ state: "running", activeCycle: true }));
   await vi.advanceTimersByTimeAsync(0);
   expect(render()).toContain('data-running="false"');
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("an idle worker pauses requests while hidden and checks immediately when visible", async () => {
+  const fetch = vi.fn(() =>
+    Promise.resolve(Response.json({ state: "running" })),
+  );
+  vi.stubGlobal("fetch", fetch);
+  render();
+  cleanup = hooks.effect!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render()).toContain("Waiting for next scheduled run");
+  page.setHidden(true);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  page.setHidden(false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

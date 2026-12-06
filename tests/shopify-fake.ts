@@ -102,6 +102,7 @@ export function fakeShopify() {
       if (query.includes("InventorySnapshot")) {
         const node = {
           id: "gid://shopify/ProductVariant/9",
+          displayName: "Shopify item",
           sku: "SKU-1",
           inventoryItem: {
             id: "gid://shopify/InventoryItem/10",
