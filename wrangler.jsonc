@@ -16,8 +16,7 @@
   "hyperdrive": [
     {
       "binding": "DATABASE",
-      // Replace this placeholder with the ID of an uncached Hyperdrive configuration.
-      "id": "00000000000000000000000000000000"
+      "id": "332b30689aa74c9a80e8c1ee296751a7"
     }
   ],
   "triggers": { "crons": ["* * * * *"] },
