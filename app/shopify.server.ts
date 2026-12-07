@@ -1,4 +1,5 @@
 import "@shopify/shopify-app-react-router/adapters/node";
+import { setAbstractFetchFunc } from "@shopify/shopify-api/runtime";
 import {
   ApiVersion,
   AppDistribution,
@@ -7,6 +8,10 @@ import {
 import prisma from "./db.server";
 import sessionStorageAdapter from "./session-storage.server";
 import { assertShop } from "./sync/jobs.server";
+import { syncFetch } from "./sync/transport.server";
+
+if (process.env.CLOUDFLARE_CONNECTOR === "true")
+  setAbstractFetchFunc(syncFetch);
 
 const shopify = shopifyApp({
   apiKey: process.env.SHOPIFY_API_KEY,

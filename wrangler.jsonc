@@ -20,7 +20,7 @@
       "id": "332b30689aa74c9a80e8c1ee296751a7"
     }
   ],
-  "triggers": { "crons": ["* * * * *"] },
+  "triggers": { "crons": ["*/5 * * * *"] },
   "durable_objects": {
     "bindings": [{ "name": "SYNC_RUNNER", "class_name": "SyncRunner" }]
   },

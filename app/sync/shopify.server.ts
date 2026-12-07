@@ -24,6 +24,7 @@ import {
   processOdooDelivery,
   readSellableStock,
   resolveProducts,
+  type Product,
 } from "./odoo.server";
 
 type Page<T> = {
@@ -668,6 +669,28 @@ export async function publishInventory(shop: string): Promise<void> {
     let errors = 0;
     let inventoryMatchCount = 0;
     const rows: CatalogRow[] = [];
+    const eligibleSkus = snapshot.variants
+      .map((variant) => variant.sku)
+      .filter((sku): sku is string => Boolean(sku?.trim()) && !duplicateSkus.has(sku));
+    const skuIssues = new Map<string, { issue: CatalogIssue; error: string }>();
+    const balanceIssues = new Map<number, SyncError>();
+    const productsBySku = new Map<string, Product>();
+    const balances = new Map<number, number>();
+    for (let start = 0; start < eligibleSkus.length; start += 200) {
+      const products = await resolveProducts(
+        eligibleSkus.slice(start, start + 200),
+        mapping,
+        (sku, error, issue) => skuIssues.set(sku, { issue, error: error.message }),
+      );
+      if (!products.size) continue;
+      for (const [sku, product] of products) productsBySku.set(sku, product);
+      const stock = await readSellableStock(
+        [...products.values()].map((product) => product.id),
+        settings,
+        (id, error) => balanceIssues.set(id, error),
+      );
+      for (const [id, free] of stock) balances.set(id, free);
+    }
     for (const variant of snapshot.variants) {
       assertExecutionTime();
       const expected = quantity(variant, "available");
@@ -687,16 +710,9 @@ export async function publishInventory(shop: string): Promise<void> {
           row.error = "Missing or duplicate Shopify SKU.";
           continue;
         }
-        const products = await resolveProducts(
-          [variant.sku],
-          mapping,
-          (_sku, error, issue) => {
-            row.issue = issue;
-            row.error = error.message;
-          },
-        );
-        const product = products.get(variant.sku);
+        const product = productsBySku.get(variant.sku);
         if (!product) {
+          Object.assign(row, skuIssues.get(variant.sku));
           row.status = "skipped";
           continue;
         }
@@ -728,12 +744,16 @@ export async function publishInventory(shop: string): Promise<void> {
           throw new SyncError(
             `SKU ${variant.sku}: Shopify commitments cannot be reconciled.`,
           );
-        const stock = await readSellableStock([product.id], settings);
-        const free = stock.get(product.id)!;
-        const target = Math.max(
-          0,
-          free - commitment.unaccounted - quantity(variant, "reserved"),
-        );
+        const balanceIssue = balanceIssues.get(product.id);
+        if (balanceIssue) throw balanceIssue;
+        let free = balances.get(product.id)!;
+        const reserved = quantity(variant, "reserved");
+        let target = Math.max(0, free - commitment.unaccounted - reserved);
+        if (target !== expected) {
+          const stock = await readSellableStock([product.id], settings);
+          free = stock.get(product.id)!;
+          target = Math.max(0, free - commitment.unaccounted - reserved);
+        }
         row.source = String(free);
         row.target = String(target);
         if (target === expected) {

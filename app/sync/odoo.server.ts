@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import type { Prisma, SyncSettings } from "@prisma/client";
 import db from "../db.server";
+import { syncFetch } from "./transport.server";
 import {
   assertExecutionTime,
   ExecutionDeadlineError,
@@ -113,7 +114,7 @@ export async function odooCall<T = unknown>(
     throw new SyncError("Set the Odoo API key in the server environment.");
   let response: Response;
   try {
-    response = await fetch(new URL(`/json/2/${model}/${method}`, base), {
+    response = await syncFetch(new URL(`/json/2/${model}/${method}`, base), {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(20000),
@@ -127,6 +128,7 @@ export async function odooCall<T = unknown>(
       body: JSON.stringify(args),
     });
   } catch (error) {
+    if (error instanceof ExecutionDeadlineError) throw error;
     const message = error instanceof Error ? error.message : "Unknown fetch error";
     console.error("[Odoo] Request could not be sent", {
       model,
@@ -423,6 +425,7 @@ export async function resolveProducts(
 async function readFreeStock(
   productIds: number[],
   m: Mapping,
+  onInvalidBalance?: (productId: number, error: SyncError) => void,
 ): Promise<Map<number, number>> {
   const rows = await odooCall<{ id: number; free_qty: number }[]>(
     "product.product",
@@ -437,28 +440,34 @@ async function readFreeStock(
       },
     },
   );
+  const balances = new Map(rows.map((row) => [row.id, row.free_qty]));
   const result = new Map<number, number>();
-  for (const p of rows) {
-    if (!Number.isSafeInteger(p.free_qty))
-      throw new SyncError(
-        "Fractional or invalid free stock requires manual review.",
+  for (const id of new Set(productIds)) {
+    const free = balances.get(id);
+    if (free === undefined || !Number.isSafeInteger(free)) {
+      const error = new SyncError(
+        free === undefined
+          ? "Odoo did not return every matched product stock balance."
+          : "Fractional or invalid free stock requires manual review.",
       );
-    result.set(p.id, p.free_qty);
+      if (!onInvalidBalance) throw error;
+      onInvalidBalance(id, error);
+      continue;
+    }
+    result.set(id, free);
   }
-  if (result.size !== new Set(productIds).size)
-    throw new SyncError(
-      "Odoo did not return every matched product stock balance.",
-    );
   return result;
 }
 
 export async function readSellableStock(
   productIds: number[],
   settings: SyncSettings,
+  onInvalidBalance?: (productId: number, error: SyncError) => void,
 ): Promise<Map<number, number>> {
   const balances = await readFreeStock(
     productIds,
     parseMapping(settings.mapping),
+    onInvalidBalance,
   );
   for (const [id, free] of balances) balances.set(id, Math.max(0, free));
   return balances;

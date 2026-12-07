@@ -1,5 +1,6 @@
 import { createRequestHandler } from "react-router";
 import { withExecutionDeadline } from "../app/sync/execution.server";
+import { forwardSyncRequest, withSyncTransport } from "../app/sync/transport.server";
 import { runSyncCycle } from "../app/sync/worker.server";
 import { withDatabase } from "./database";
 
@@ -9,6 +10,8 @@ interface Bindings {
     getByName(name: string): { fetch(request: Request): Promise<Response> };
   };
   CLOUDFLARE_SYNC_ENABLED?: string;
+  ALLOWED_SHOP?: string;
+  ODOO_URL?: string;
 }
 
 const handleRequest = createRequestHandler(
@@ -23,9 +26,23 @@ export class SyncRunner {
     if (request.method !== "POST" || this.env.CLOUDFLARE_SYNC_ENABLED !== "true")
       return new Response(null, { status: 403 });
 
+    const path = new URL(request.url).pathname;
+    if (path === "/outbound")
+      return forwardSyncRequest(request, this.env.ALLOWED_SHOP, this.env.ODOO_URL);
+    if (path !== "/") return new Response(null, { status: 404 });
+
     const now = new Date();
+    const outbound = this.env.SYNC_RUNNER.getByName("shopify-odoo-outbound");
     await withDatabase(this.env.DATABASE.connectionString, () =>
-      withExecutionDeadline(now.getTime() + 10 * 60_000, () => runSyncCycle(now)),
+      withExecutionDeadline(now.getTime() + 4 * 60_000, () =>
+        withSyncTransport(
+          (body) => outbound.fetch(new Request("https://sync.internal/outbound", {
+            method: "POST",
+            body: JSON.stringify(body),
+          })),
+          () => runSyncCycle(now),
+        ),
+      ),
     );
     return new Response(null, { status: 204 });
   }
