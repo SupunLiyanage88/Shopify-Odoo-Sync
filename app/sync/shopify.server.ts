@@ -85,12 +85,16 @@ export async function graphql<T>(
 ): Promise<T> {
   assertExecutionTime();
   assertShop(shop);
+  let stage = "load_admin";
   try {
     const { unauthenticated } = await import("../shopify.server");
     const { admin } = await unauthenticated.admin(shop);
+    stage = "before_send";
     if (beforeSend) await beforeSend();
     assertExecutionTime();
+    stage = "request";
     const response = await admin.graphql(query, { variables });
+    stage = "read_response";
     const result = (await response.json()) as { data?: T; errors?: unknown[] };
     if (!response.ok || result.errors?.length || !result.data)
       throw new SyncError(
@@ -100,6 +104,26 @@ export async function graphql<T>(
     return result.data;
   } catch (error) {
     if (error instanceof SyncError) throw error;
+    const name = error instanceof Error ? error.name : "";
+    const message = error instanceof Error ? error.message : "";
+    const cause = [
+      [/too many subrequests/i, "subrequest_limit"],
+      [/different request|different I\/O context/i, "request_context"],
+      [/missing worker database context/i, "database_context"],
+      [/invalid input syntax for type bigint/i, "invalid_database_id"],
+      [/could not find a session|no session found/i, "missing_session"],
+      [/invalid_grant|invalid refresh token/i, "refresh_rejected"],
+      [/\b401\b|unauthorized/i, "unauthorized"],
+      [/\b403\b|access denied/i, "forbidden"],
+      [/\b429\b|throttled/i, "throttled"],
+    ] as const;
+    const operation = /\b(query|mutation)\s+(\w+)/.exec(query)?.[2];
+    console.error("[Shopify] GraphQL call failed", {
+      operation,
+      stage,
+      error: cause.find(([pattern]) => pattern.test(message))?.[1] ??
+        (/^(?:TypeError|Error|PrismaClientKnownRequestError|PrismaClientUnknownRequestError|SessionNotFoundError|MissingSessionTableError|HttpResponseError|HttpThrottlingError|GraphqlQueryError)$/.test(name) ? name : "unknown"),
+    });
     throw new SyncError(
       "Shopify API connection failed; retry or review uncertain writes.",
       true,
