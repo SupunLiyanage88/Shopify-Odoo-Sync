@@ -12,7 +12,7 @@
     "CLOUDFLARE_CONNECTOR": "true",
     "CLOUDFLARE_SYNC_ENABLED": "false",
     "CLOUDFLARE_ALLOW_WRITES": "false",
-    "LIVE_TEST_CONFIRMED": "false"
+    "LIVE_TEST_CONFIRMED": "true"
   },
   "hyperdrive": [
     {

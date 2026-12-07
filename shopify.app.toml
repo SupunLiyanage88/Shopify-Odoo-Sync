@@ -2,7 +2,7 @@
 
 client_id = "ca38691eb9b2ef990bfa6597575312fa"
 name = "odoo-sync"
-application_url = "https://odoosync.netlify.app"
+application_url = "https://shopify-odoo-sync.liyanagesupun10.workers.dev"
 embedded = true
 
 [access_scopes]
@@ -10,7 +10,7 @@ embedded = true
 scopes = "read_orders,read_products,write_products,read_inventory,write_inventory,read_locations,read_merchant_managed_fulfillment_orders"
 
 [auth]
-redirect_urls = [ "https://odoosync.netlify.app/auth/callback" ]
+redirect_urls = [ "https://shopify-odoo-sync.liyanagesupun10.workers.dev/auth/callback" ]
 
 [webhooks]
 api_version = "2026-10"
