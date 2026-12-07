@@ -316,7 +316,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     workerDelayed: Boolean(
       settings.enabled &&
       settings.heartbeat &&
-      Date.now() - settings.heartbeat.getTime() > 5 * 60_000,
+      Date.now() - settings.heartbeat.getTime() >
+        (process.env.CLOUDFLARE_CONNECTOR === "true" ? 12 : 5) * 60_000,
     ),
     query: query.toString(),
     overview,

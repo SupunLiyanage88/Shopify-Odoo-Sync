@@ -1,4 +1,6 @@
 import { reactRouter } from "@react-router/dev/vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { fileURLToPath } from "node:url";
 import netlifyReactRouter from "@netlify/vite-plugin-react-router";
 import { defineConfig, type UserConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
@@ -18,6 +20,8 @@ if (
 
 const host = new URL(process.env.SHOPIFY_APP_URL || "http://localhost")
   .hostname;
+const cloudflareBuild = process.env.CLOUDFLARE_BUILD === "1";
+const projectFile = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 let hmrConfig;
 if (host === "localhost") {
@@ -50,10 +54,20 @@ export default defineConfig({
     },
   },
   plugins: [
+    cloudflareBuild && cloudflare({ viteEnvironment: { name: "ssr" } }),
     reactRouter(),
     tsconfigPaths(),
-    process.env.NETLIFY === "true" && netlifyReactRouter(),
+    !cloudflareBuild && process.env.NETLIFY === "true" && netlifyReactRouter(),
   ],
+  resolve: cloudflareBuild ? {
+    alias: [
+      { find: /^(?:\.\.\/|\.\/)+db\.server$/, replacement: projectFile("./workers/database.ts") },
+      { find: /^(?:\.\.\/|\.\/)+session-storage\.server$/, replacement: projectFile("./workers/session-storage.ts") },
+      { find: /(?:^|\/)app\/entry\.server\.tsx$/, replacement: projectFile("./workers/entry.server.tsx") },
+      { find: /^@prisma\/client$/, replacement: projectFile("./node_modules/.prisma/cloudflare/wasm.js") },
+      { find: /^#wasm-compiler-loader$/, replacement: projectFile("./node_modules/.prisma/cloudflare/wasm-worker-loader.mjs") },
+    ],
+  } : undefined,
   build: {
     assetsInlineLimit: 0,
   },

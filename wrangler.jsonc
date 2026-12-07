@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "shopify-odoo-sync",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  "observability": { "enabled": true },
+  "assets": { "directory": "./build/cloudflare/client" },
+  "vars": {
+    "SHOPIFY_APP_URL": "https://shopify-odoo-sync.liyanagesupun10.workers.dev",
+    "ODOO_URL": "https://timyinc.odoo.com",
+    "CLOUDFLARE_CONNECTOR": "true",
+    "CLOUDFLARE_SYNC_ENABLED": "true",
+    "CLOUDFLARE_ALLOW_WRITES": "true",
+    "LIVE_TEST_CONFIRMED": "true"
+  },
+  "hyperdrive": [
+    {
+      "binding": "DATABASE",
+      "id": "332b30689aa74c9a80e8c1ee296751a7"
+    }
+  ],
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "durable_objects": {
+    "bindings": [{ "name": "SYNC_RUNNER", "class_name": "SyncRunner" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SyncRunner"] }]
+}

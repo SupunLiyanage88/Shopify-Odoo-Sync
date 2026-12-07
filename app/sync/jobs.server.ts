@@ -26,7 +26,11 @@ export type Mapping = {
   destinationId: number;
   locationId: string;
 };
-export const workerOwner = randomUUID();
+let workerOwner: string | undefined;
+
+export function getWorkerOwner(): string {
+  return (workerOwner ??= randomUUID());
+}
 export class SyncError extends Error {
   constructor(
     message: string,
@@ -85,6 +89,11 @@ export function parseMapping(value: Prisma.JsonValue | null): Mapping {
 }
 export async function assertWritable(shop: string): Promise<void> {
   assertShop(shop);
+  if (
+    process.env.CLOUDFLARE_CONNECTOR === "true" &&
+    process.env.CLOUDFLARE_ALLOW_WRITES !== "true"
+  )
+    throw new SyncError("Cloudflare sync writes are disabled.", true);
   const s = await db.syncSettings.findUnique({ where: { shop } });
   const lease = await db.workerLease.findUnique({ where: { id: "sync" } });
   if (!s?.installed || !s.enabled)
@@ -93,7 +102,7 @@ export async function assertWritable(shop: string): Promise<void> {
       false,
       true,
     );
-  if (!lease || lease.owner !== workerOwner || lease.expiresAt <= new Date())
+  if (!lease || lease.owner !== getWorkerOwner() || lease.expiresAt <= new Date())
     throw new SyncError(
       "Worker lease expired; reconciliation is required.",
       true,

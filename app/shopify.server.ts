@@ -1,12 +1,17 @@
 import "@shopify/shopify-app-react-router/adapters/node";
+import { setAbstractFetchFunc } from "@shopify/shopify-api/runtime";
 import {
   ApiVersion,
   AppDistribution,
   shopifyApp,
 } from "@shopify/shopify-app-react-router/server";
-import { PrismaSessionStorage } from "@shopify/shopify-app-session-storage-prisma";
 import prisma from "./db.server";
+import sessionStorageAdapter from "./session-storage.server";
 import { assertShop } from "./sync/jobs.server";
+import { syncFetch } from "./sync/transport.server";
+
+if (process.env.CLOUDFLARE_CONNECTOR === "true")
+  setAbstractFetchFunc(syncFetch);
 
 const shopify = shopifyApp({
   apiKey: process.env.SHOPIFY_API_KEY,
@@ -18,7 +23,7 @@ const shopify = shopifyApp({
   ).split(","),
   appUrl: process.env.SHOPIFY_APP_URL || "",
   authPathPrefix: "/auth",
-  sessionStorage: new PrismaSessionStorage(prisma),
+  sessionStorage: sessionStorageAdapter,
   distribution: AppDistribution.SingleMerchant,
   hooks: {
     afterAuth: async ({ session }) => {

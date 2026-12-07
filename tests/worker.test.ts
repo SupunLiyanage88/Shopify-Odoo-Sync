@@ -3,7 +3,7 @@ import { fakeShopify } from "./shopify-fake";
 import { activate, fakeOdoo, shop } from "./fixtures";
 import db from "../app/db.server";
 import { runSyncCycle, startSyncWorker } from "../app/sync/worker.server";
-import { workerOwner } from "../app/sync/jobs.server";
+import { getWorkerOwner } from "../app/sync/jobs.server";
 vi.mock("node:dns/promises", () => ({
   lookup: async () => [{ address: "8.8.8.8", family: 4 }],
 }));
@@ -50,7 +50,7 @@ test("another worker lease prevents mutations", async () => {
 test("worker renews its online heartbeat while waiting for the next sync cycle", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
   let stop: (() => Promise<void>) | undefined;
-  const where = { id: `worker:${workerOwner}` };
+  const where = { id: `worker:${getWorkerOwner()}` };
   try {
     stop = await startSyncWorker();
     const initial = await db.workerLease.findUniqueOrThrow({ where });

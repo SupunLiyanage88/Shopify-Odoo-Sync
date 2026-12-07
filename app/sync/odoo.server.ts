@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import type { Prisma, SyncSettings } from "@prisma/client";
 import db from "../db.server";
+import { syncFetch } from "./transport.server";
 import {
   assertExecutionTime,
   ExecutionDeadlineError,
@@ -108,24 +109,32 @@ export async function odooCall<T = unknown>(
     )
   )
     throw new SyncError("Odoo URL resolves to a private or invalid address.");
-  if (!process.env.ODOO_API_KEY)
+  const apiKey = process.env.ODOO_API_KEY;
+  if (!apiKey)
     throw new SyncError("Set the Odoo API key in the server environment.");
   let response: Response;
   try {
-    response = await fetch(new URL(`/json/2/${model}/${method}`, base), {
+    response = await syncFetch(new URL(`/json/2/${model}/${method}`, base), {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(20000),
       headers: {
         "Content-Type": "application/json",
-        Authorization: `bearer ${process.env.ODOO_API_KEY}`,
+        Authorization: `bearer ${apiKey}`,
         ...(process.env.ODOO_DATABASE
           ? { "X-Odoo-Database": process.env.ODOO_DATABASE }
           : {}),
       },
       body: JSON.stringify(args),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof ExecutionDeadlineError) throw error;
+    const message = error instanceof Error ? error.message : "Unknown fetch error";
+    console.error("[Odoo] Request could not be sent", {
+      model,
+      method,
+      error: message.replaceAll(apiKey, "[redacted]").slice(0, 250),
+    });
     throw new SyncError(
       "Odoo connection failed; the result of a stock write may be uncertain.",
       true,
@@ -178,64 +187,77 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
       ],
     },
   );
-  const result: Warehouse[] = [];
-  for (const w of warehouses) {
-    if (w.delivery_steps !== "ship_only") continue;
-    const companyId = relationId(w.company_id),
-      sourceId = relationId(w.lot_stock_id),
-      operationId = relationId(w.out_type_id);
-    const [op] = await odooCall<Operation[]>("stock.picking.type", "read", {
-      ids: [operationId],
-      fields: [
-        "code",
-        "company_id",
-        "warehouse_id",
-        "default_location_src_id",
-        "default_location_dest_id",
-      ],
-      context: { allowed_company_ids: [companyId] },
-    });
+  const candidates = warehouses
+    .filter((warehouse) => warehouse.delivery_steps === "ship_only")
+    .map((warehouse) => ({
+      name: warehouse.name,
+      warehouseId: warehouse.id,
+      companyId: relationId(warehouse.company_id),
+      sourceId: relationId(warehouse.lot_stock_id),
+      operationId: relationId(warehouse.out_type_id),
+      locationId: "",
+    }))
+    .filter(
+      ({ companyId, sourceId, operationId }) => companyId && sourceId && operationId,
+    );
+  const context = {
+    allowed_company_ids: [...new Set(candidates.map(({ companyId }) => companyId))],
+  };
+  const operations = candidates.length
+    ? await odooCall<Operation[]>("stock.picking.type", "read", {
+        ids: [...new Set(candidates.map(({ operationId }) => operationId))],
+        fields: [
+          "code",
+          "company_id",
+          "warehouse_id",
+          "default_location_src_id",
+          "default_location_dest_id",
+        ],
+        context,
+      })
+    : [];
+  const operationById = new Map(operations.map((operation) => [operation.id, operation]));
+  const compatible: Warehouse[] = [];
+  for (const warehouse of candidates) {
+    const { warehouseId, companyId, sourceId, operationId } = warehouse;
+    const op = operationById.get(operationId);
     if (
       !op ||
       op.code !== "outgoing" ||
       relationId(op.company_id) !== companyId ||
-      relationId(op.warehouse_id) !== w.id ||
+      relationId(op.warehouse_id) !== warehouseId ||
       relationId(op.default_location_src_id) !== sourceId
     )
       continue;
     const destinationId = relationId(op.default_location_dest_id);
-    const locations = await odooCall<
-      { id: number; usage: string; company_id: Relation }[]
-    >("stock.location", "read", {
-      ids: [sourceId, destinationId],
-      fields: ["usage", "company_id"],
-      context: { allowed_company_ids: [companyId] },
-    });
-    if (
-      !locations.some(
-        (l) =>
-          l.id === sourceId &&
-          l.usage === "internal" &&
-          relationId(l.company_id) === companyId,
-      ) ||
-      !locations.some(
-        (l) =>
-          l.id === destinationId &&
-          l.usage === "customer" &&
-          (!l.company_id || relationId(l.company_id) === companyId),
-      )
-    )
-      continue;
-    result.push({
-      name: w.name,
-      warehouseId: w.id,
-      companyId,
-      sourceId,
-      destinationId,
-      operationId,
-      locationId: "",
-    });
+    if (destinationId) compatible.push({ ...warehouse, destinationId });
   }
+  const locations = compatible.length
+    ? await odooCall<{ id: number; usage: string; company_id: Relation }[]>(
+        "stock.location",
+        "read",
+        {
+          ids: [
+            ...new Set(
+              compatible.flatMap(({ sourceId, destinationId }) => [sourceId, destinationId]),
+            ),
+          ],
+          fields: ["usage", "company_id"],
+          context,
+        },
+      )
+    : [];
+  const locationById = new Map(locations.map((location) => [location.id, location]));
+  const result = compatible.filter(({ sourceId, destinationId, companyId }) => {
+    const source = locationById.get(sourceId);
+    const destination = locationById.get(destinationId);
+    return (
+      source?.usage === "internal" &&
+      relationId(source.company_id) === companyId &&
+      destination?.usage === "customer" &&
+      (!destination.company_id || relationId(destination.company_id) === companyId)
+    );
+  });
   if (!result.length)
     throw new SyncError(
       "No compatible one-step Odoo delivery warehouse is accessible.",
@@ -403,6 +425,7 @@ export async function resolveProducts(
 async function readFreeStock(
   productIds: number[],
   m: Mapping,
+  onInvalidBalance?: (productId: number, error: SyncError) => void,
 ): Promise<Map<number, number>> {
   const rows = await odooCall<{ id: number; free_qty: number }[]>(
     "product.product",
@@ -417,28 +440,34 @@ async function readFreeStock(
       },
     },
   );
+  const balances = new Map(rows.map((row) => [row.id, row.free_qty]));
   const result = new Map<number, number>();
-  for (const p of rows) {
-    if (!Number.isSafeInteger(p.free_qty))
-      throw new SyncError(
-        "Fractional or invalid free stock requires manual review.",
+  for (const id of new Set(productIds)) {
+    const free = balances.get(id);
+    if (free === undefined || !Number.isSafeInteger(free)) {
+      const error = new SyncError(
+        free === undefined
+          ? "Odoo did not return every matched product stock balance."
+          : "Fractional or invalid free stock requires manual review.",
       );
-    result.set(p.id, p.free_qty);
+      if (!onInvalidBalance) throw error;
+      onInvalidBalance(id, error);
+      continue;
+    }
+    result.set(id, free);
   }
-  if (result.size !== new Set(productIds).size)
-    throw new SyncError(
-      "Odoo did not return every matched product stock balance.",
-    );
   return result;
 }
 
 export async function readSellableStock(
   productIds: number[],
   settings: SyncSettings,
+  onInvalidBalance?: (productId: number, error: SyncError) => void,
 ): Promise<Map<number, number>> {
   const balances = await readFreeStock(
     productIds,
     parseMapping(settings.mapping),
+    onInvalidBalance,
   );
   for (const [id, free] of balances) balances.set(id, Math.max(0, free));
   return balances;
