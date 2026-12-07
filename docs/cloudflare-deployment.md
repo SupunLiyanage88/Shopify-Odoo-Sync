@@ -1,6 +1,6 @@
 # Deploy the Shopify–Odoo connector to Cloudflare Workers
 
-Use Node.js 22 and run `npm ci`. The Worker serves React Router and static assets. Its cron starts a sync cycle every five minutes when sync is enabled. A second instance of the Durable Object handles Shopify and Odoo requests in separate invocations. PostgreSQL stores Shopify sessions, the job backlog, and the worker lease.
+Use Node.js 22 and run `npm ci`. The Worker serves React Router and static assets. Its cron runs order and inventory sync and then price sync every five minutes when sync is enabled. Price sync has a separate request budget so a busy stock run cannot use it up. Another instance of the Durable Object handles Shopify and Odoo requests in separate invocations. PostgreSQL stores Shopify sessions, the job backlog, and the worker lease.
 
 ## Configure staging
 

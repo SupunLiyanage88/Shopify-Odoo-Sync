@@ -29,18 +29,21 @@ export class SyncRunner {
     const path = new URL(request.url).pathname;
     if (path === "/outbound")
       return forwardSyncRequest(request, this.env.ALLOWED_SHOP, this.env.ODOO_URL);
-    if (path !== "/") return new Response(null, { status: 404 });
+    if (path !== "/" && path !== "/prices")
+      return new Response(null, { status: 404 });
 
     const now = new Date();
+    const prices = path === "/prices";
     const outbound = this.env.SYNC_RUNNER.getByName("shopify-odoo-outbound");
     await withDatabase(this.env.DATABASE.connectionString, () =>
-      withExecutionDeadline(now.getTime() + 4 * 60_000, () =>
+      withExecutionDeadline(now.getTime() + (prices ? 1 : 3) * 60_000, () =>
         withSyncTransport(
           (body) => outbound.fetch(new Request("https://sync.internal/outbound", {
             method: "POST",
             body: JSON.stringify(body),
           })),
-          () => runSyncCycle(now),
+          () => runSyncCycle(now, prices ? "prices" : "stock"),
+          prices ? 70 : 170,
         ),
       ),
     );
@@ -54,9 +57,18 @@ export default {
   },
   async scheduled(_controller: unknown, env: Bindings) {
     if (env.CLOUDFLARE_SYNC_ENABLED !== "true") return;
-    const response = await env.SYNC_RUNNER.getByName("shopify-odoo").fetch(
-      new Request("https://sync.internal/", { method: "POST" }),
-    );
-    if (!response.ok) throw new Error(`Scheduled sync returned HTTP ${response.status}.`);
+    const runner = env.SYNC_RUNNER.getByName("shopify-odoo");
+    async function run(path: string) {
+      const response = await runner.fetch(new Request(`https://sync.internal${path}`, {
+        method: "POST",
+      }));
+      if (!response.ok)
+        throw new Error(`Scheduled sync for ${path} returned HTTP ${response.status}.`);
+    }
+    try {
+      await run("/");
+    } finally {
+      await run("/prices");
+    }
   },
 };

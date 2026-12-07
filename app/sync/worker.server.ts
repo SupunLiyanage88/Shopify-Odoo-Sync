@@ -6,7 +6,38 @@ import { publishPrices } from "./prices.server";
 import { publishInventory, reconcileOrders } from "./shopify.server";
 let running = false;
 
-export async function runSyncCycle(now: Date): Promise<void> {
+export type SyncPhase = "all" | "stock" | "prices";
+
+async function runStockCycle(shop: string, now: Date) {
+  try {
+    await db.syncSettings.update({
+      where: { shop },
+      data: { heartbeat: new Date() },
+    });
+    await reconcileOrders(shop);
+    const jobs = await db.syncJob.findMany({
+      where: {
+        shop,
+        status: { in: ["queued", "retry", "processing"] },
+        nextAttempt: { lte: now },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    for (const job of jobs) {
+      assertExecutionTime();
+      await processOdooDelivery(job.id);
+    }
+    assertExecutionTime();
+    await publishInventory(shop);
+  } catch (error) {
+    await db.syncSettings.update({
+      where: { shop },
+      data: { error: publicError(error) },
+    });
+  }
+}
+
+export async function runSyncCycle(now: Date, phase: SyncPhase = "all"): Promise<void> {
   if (process.env.VERCEL && process.env.VERCEL_ENV !== "production") return;
   if (running) return;
   const workerOwner = getWorkerOwner();
@@ -47,37 +78,17 @@ export async function runSyncCycle(now: Date): Promise<void> {
     }, 15000);
     renewal.unref();
     const shops = await db.syncSettings.findMany({
-      where: { installed: true, enabled: true },
+      where: {
+        installed: true,
+        enabled: true,
+        ...(phase === "prices" ? { pricePublishing: true } : {}),
+      },
     });
     for (const settings of shops) {
       assertShop(settings.shop);
-      try {
-        await db.syncSettings.update({
-          where: { shop: settings.shop },
-          data: { heartbeat: new Date() },
-        });
-        await reconcileOrders(settings.shop);
-        const jobs = await db.syncJob.findMany({
-          where: {
-            shop: settings.shop,
-            status: { in: ["queued", "retry", "processing"] },
-            nextAttempt: { lte: now },
-          },
-          orderBy: { createdAt: "asc" },
-        });
-        for (const job of jobs) {
-          assertExecutionTime();
-          await processOdooDelivery(job.id);
-        }
-        assertExecutionTime();
-        await publishInventory(settings.shop);
-      } catch (error) {
-        await db.syncSettings.update({
-          where: { shop: settings.shop },
-          data: { error: publicError(error) },
-        });
-      }
-      if (settings.pricePublishing) await publishPrices(settings.shop);
+      if (phase !== "prices") await runStockCycle(settings.shop, now);
+      if (phase !== "stock" && settings.pricePublishing)
+        await publishPrices(settings.shop);
     }
   } finally {
     if (renewal) clearInterval(renewal);

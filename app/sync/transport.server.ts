@@ -20,18 +20,24 @@ export function hasScheduledSyncTransport() {
 
 export function assertSyncRequestBudget() {
   if (scheduledTransport.getStore()?.remaining === 0)
-    throw new ExecutionDeadlineError();
+    throw new ExecutionDeadlineError(
+      "This run reached its Cloudflare request budget. Remaining changes will resume next cycle.",
+    );
 }
 
-export function withSyncTransport<T>(forward: Forward, run: () => Promise<T>) {
+export function withSyncTransport<T>(
+  forward: Forward,
+  run: () => Promise<T>,
+  requestLimit = scheduledRequestLimit,
+) {
   // Five-minute cycles use at most 69,120 outbound DO requests per UTC day.
-  return scheduledTransport.run({ forward, remaining: scheduledRequestLimit }, run);
+  return scheduledTransport.run({ forward, remaining: requestLimit }, run);
 }
 
 export const syncFetch: typeof fetch = async (input, init) => {
   const transport = scheduledTransport.getStore();
   if (!transport) return fetch(input, init);
-  if (transport.remaining <= 0) throw new ExecutionDeadlineError();
+  assertSyncRequestBudget();
   transport.remaining--;
 
   const request = new Request(input, init);

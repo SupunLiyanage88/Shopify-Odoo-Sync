@@ -2,9 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { SyncError } from "./jobs.server";
 const deadline = new AsyncLocalStorage<number>();
 export class ExecutionDeadlineError extends SyncError {
-  constructor() {
+  constructor(message = "Scheduled processing time limit reached. Remaining jobs will resume next cycle.") {
     super(
-      "Scheduled processing time limit reached. Remaining jobs will resume next cycle.",
+      message,
       true,
       false,
       true,
