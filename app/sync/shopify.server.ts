@@ -26,6 +26,7 @@ import {
   resolveProducts,
   type Product,
 } from "./odoo.server";
+import { assertSyncRequestBudget, hasScheduledSyncTransport } from "./transport.server";
 
 type Page<T> = {
   nodes: T[];
@@ -77,6 +78,10 @@ const orderFields = `id updatedAt cancelledAt displayFinancialStatus refunds { i
   transactions(first:250) { status kind processedAt }`;
 type OrderHeader = Pick<Order, "id" | "updatedAt">;
 type Allocation = NonNullable<Order["fulfillmentOrders"]>["nodes"][number];
+const lineFields = "id name sku quantity currentQuantity unfulfilledQuantity variant{id sku inventoryItem{tracked}}";
+const allocationFields = "id status assignedLocation{location{id}}";
+const allocationLineFields = "lineItem{id} remainingQuantity";
+const pageFields = "pageInfo{hasNextPage endCursor}";
 
 export async function graphql<T>(
   shop: string,
@@ -85,11 +90,13 @@ export async function graphql<T>(
   beforeSend?: () => Promise<void>,
 ): Promise<T> {
   assertExecutionTime();
+  assertSyncRequestBudget();
   assertShop(shop);
   let stage = "load_admin";
   try {
     const { unauthenticated } = await import("../shopify.server");
     const { admin } = await unauthenticated.admin(shop);
+    assertSyncRequestBudget();
     stage = "before_send";
     if (beforeSend) await beforeSend();
     assertExecutionTime();
@@ -137,18 +144,24 @@ export async function pages<T>(
   key: string,
   variables: Record<string, unknown>,
   parent?: "order" | "fulfillmentOrder",
+  firstPage?: Page<T>,
 ): Promise<T[]> {
   const result: T[] = [];
   let cursor: string | null = null;
+  let initial = firstPage;
   do {
-    const data = await graphql<Record<string, unknown>>(shop, query, {
-      ...variables,
-      cursor,
-    });
-    const root = parent
-      ? (data[parent] as Record<string, unknown> | null)
-      : data;
-    const page = root?.[key] as Page<T> | undefined;
+    let page = initial;
+    initial = undefined;
+    if (!page) {
+      const data = await graphql<Record<string, unknown>>(shop, query, {
+        ...variables,
+        cursor,
+      });
+      const root = parent
+        ? (data[parent] as Record<string, unknown> | null)
+        : data;
+      page = root?.[key] as Page<T> | undefined;
+    }
     if (!page || !Array.isArray(page.nodes))
       throw new SyncError("Incomplete Shopify response. Publication paused.");
     result.push(...page.nodes);
@@ -161,39 +174,46 @@ export async function pages<T>(
   } while (cursor);
   return result;
 }
-async function hydrateOrder(shop: string, header: OrderHeader): Promise<Order> {
+async function hydrateOrder(
+  shop: string,
+  header: OrderHeader,
+  initial?: Order,
+): Promise<Order> {
   const nodes = await pages<Line>(
     shop,
-    `query OrderLines($id:ID!,$cursor:String){order(id:$id){lineItems(first:100,after:$cursor){nodes{id name sku quantity currentQuantity unfulfilledQuantity variant{id sku inventoryItem{tracked}}}pageInfo{hasNextPage endCursor}}}}`,
+    `query OrderLines($id:ID!,$cursor:String){order(id:$id){lineItems(first:100,after:$cursor){nodes{${lineFields}} ${pageFields}}}}`,
     "lineItems",
     { id: header.id },
     "order",
+    initial?.lineItems,
   );
-  const data = await graphql<{
+  const details = initial ?? (await graphql<{
     order: Omit<Order, "lineItems" | "fulfillmentOrders"> | null;
   }>(shop, `query OrderDetails($id:ID!){order(id:$id){${orderFields}}}`, {
     id: header.id,
-  });
-  if (!data.order || data.order.updatedAt !== header.updatedAt)
+  })).order;
+  if (!details || details.updatedAt !== header.updatedAt)
     throw new SyncError(
       "Shopify order changed during pagination. Retry reconciliation.",
       true,
     );
   return {
-    ...data.order,
+    ...details,
     lineItems: { nodes, pageInfo: { hasNextPage: false } },
   };
 }
 async function hydrateAllocations(
   shop: string,
   orderId: string,
+  initial?: Page<Allocation>,
 ): Promise<Page<Allocation>> {
-  const headers = await pages<Omit<Allocation, "lineItems">>(
+  const headers = await pages<Omit<Allocation, "lineItems"> & { lineItems?: Allocation["lineItems"] }>(
     shop,
-    `query OrderAllocations($id:ID!,$cursor:String){order(id:$id){fulfillmentOrders(first:50,after:$cursor){nodes{id status assignedLocation{location{id}}}pageInfo{hasNextPage endCursor}}}}`,
+    `query OrderAllocations($id:ID!,$cursor:String){order(id:$id){fulfillmentOrders(first:50,after:$cursor){nodes{${allocationFields}} ${pageFields}}}}`,
     "fulfillmentOrders",
     { id: orderId },
     "order",
+    initial,
   );
   const nodes: Allocation[] = [];
   for (const header of headers) {
@@ -203,10 +223,11 @@ async function hydrateAllocations(
       remainingQuantity: number;
     }>(
       shop,
-      `query AllocationLines($id:ID!,$cursor:String){fulfillmentOrder(id:$id){lineItems(first:100,after:$cursor){nodes{lineItem{id}remainingQuantity}pageInfo{hasNextPage endCursor}}}}`,
+      `query AllocationLines($id:ID!,$cursor:String){fulfillmentOrder(id:$id){lineItems(first:100,after:$cursor){nodes{${allocationLineFields}} ${pageFields}}}}`,
       "lineItems",
       { id: header.id },
       "fulfillmentOrder",
+      header.lineItems,
     );
     nodes.push({
       ...header,
@@ -214,6 +235,47 @@ async function hydrateAllocations(
     });
   }
   return { nodes, pageInfo: { hasNextPage: false } };
+}
+
+async function* hydrateOrders(
+  shop: string,
+  headers: OrderHeader[],
+  includeAllocations = false,
+) {
+  // Small embedded first pages keep the query cost bounded. Larger orders use
+  // the same pagination as the regular per-order requests.
+  const batched = hasScheduledSyncTransport();
+  const batchSize = batched ? 8 : 1;
+  for (let start = 0; start < headers.length; start += batchSize) {
+    const batch = headers.slice(start, start + batchSize);
+    const orders = batched
+      ? (await graphql<{ nodes: (Order | null)[] }>(
+          shop,
+          `query OrderBatch($ids:[ID!]!){nodes(ids:$ids){... on Order{
+            ${orderFields}
+            lineItems(first:5){nodes{${lineFields}} ${pageFields}}
+            ${includeAllocations ? `fulfillmentOrders(first:2){
+              nodes{${allocationFields} lineItems(first:5){nodes{${allocationLineFields}} ${pageFields}}}
+              ${pageFields}
+            }` : ""}
+          }}}`,
+          { ids: batch.map(({ id }) => id) },
+        )).nodes
+      : undefined;
+    for (const [index, header] of batch.entries()) {
+      const initial = orders?.[index];
+      if (batched && (initial?.id !== header.id || initial.updatedAt !== header.updatedAt))
+        throw new SyncError("Shopify order changed during pagination. Retry reconciliation.", true);
+      const order = await hydrateOrder(shop, header, initial ?? undefined);
+      if (includeAllocations)
+        order.fulfillmentOrders = await hydrateAllocations(
+          shop,
+          order.id,
+          initial?.fulfillmentOrders,
+        );
+      yield order;
+    }
+  }
 }
 function paidTime(order: Order): Date | null {
   if (order.transactions.length >= 250)
@@ -294,8 +356,7 @@ export async function reconcileOrders(shop: string): Promise<void> {
       query: `updated_at:>='${new Date(start.getTime() - 120000).toISOString()}'`,
     },
   );
-  for (const header of headers) {
-    const order = await hydrateOrder(shop, header);
+  for await (const order of hydrateOrders(shop, headers)) {
     if (await reviewOrder(shop, order)) continue;
     if (order.displayFinancialStatus !== "PAID") continue;
     const time = paidTime(order);
@@ -353,9 +414,7 @@ export async function loadInventorySnapshot(
     {},
   );
   const orders: Order[] = [];
-  for (const header of headers) {
-    const order = await hydrateOrder(shop, header);
-    order.fulfillmentOrders = await hydrateAllocations(shop, order.id);
+  for await (const order of hydrateOrders(shop, headers, true)) {
     orders.push(order);
   }
   return { variants, orders };

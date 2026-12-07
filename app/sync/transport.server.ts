@@ -14,6 +14,15 @@ const scheduledTransport = new AsyncLocalStorage<{
 }>();
 const scheduledRequestLimit = 240;
 
+export function hasScheduledSyncTransport() {
+  return Boolean(scheduledTransport.getStore());
+}
+
+export function assertSyncRequestBudget() {
+  if (scheduledTransport.getStore()?.remaining === 0)
+    throw new ExecutionDeadlineError();
+}
+
 export function withSyncTransport<T>(forward: Forward, run: () => Promise<T>) {
   // Five-minute cycles use at most 69,120 outbound DO requests per UTC day.
   return scheduledTransport.run({ forward, remaining: scheduledRequestLimit }, run);
