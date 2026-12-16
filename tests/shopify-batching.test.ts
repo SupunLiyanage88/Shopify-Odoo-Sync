@@ -7,6 +7,7 @@ vi.mock("../app/shopify.server", () => ({
   unauthenticated: { admin: async () => ({ admin: { graphql } }) },
 }));
 vi.mock("../app/db.server", () => ({
+  databaseSchema: "timyinc_connector_test",
   default: { syncSettings: { findUniqueOrThrow: async () => ({ mapping: {
     locationId: "gid://shopify/Location/5", companyId: 1, warehouseId: 1,
     operationId: 2, sourceId: 3, destinationId: 4,

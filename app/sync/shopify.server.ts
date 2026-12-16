@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { GraphqlQueryError, HttpResponseError } from "@shopify/shopify-api";
+import { SessionNotFoundError } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
+import {
+  deductionBlocks,
+  recordInventoryChecks,
+  type InventoryCheck,
+} from "./inventory-blocks.server";
 import {
   saveCatalog,
   type CatalogIssue,
@@ -112,6 +119,16 @@ export async function graphql<T>(
     return result.data;
   } catch (error) {
     if (error instanceof SyncError) throw error;
+    if (error instanceof SessionNotFoundError)
+      throw new SyncError("Open the app in Shopify to reauthorize the missing session.", true);
+    if (error instanceof HttpResponseError && error.response.code === 401)
+      throw new SyncError("Shopify authorization failed. Reauthorize the app in Shopify.", true);
+    if (error instanceof GraphqlQueryError) {
+      // Never return raw SDK messages or response bodies to the dashboard.
+      const scope = /Required access:\s*`?((?:read|write)_[a-z_]+)\b/i.exec(error.message)?.[1];
+      if (scope)
+        throw new SyncError(`Shopify denied access. Required permission: ${scope}.`, true);
+    }
     const name = error instanceof Error ? error.name : "";
     const message = error instanceof Error ? error.message : "";
     const cause = [
@@ -546,6 +563,17 @@ function commitmentFingerprint(snapshot: InventorySnapshot): string {
   });
 }
 
+function inventorySkus(variants: InventoryVariant[]) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { sku } of variants) {
+    if (!sku?.trim()) continue;
+    if (seen.has(sku)) duplicates.add(sku);
+    seen.add(sku);
+  }
+  return { duplicates, skus: [...seen].filter((sku) => !duplicates.has(sku)) };
+}
+
 export async function inventoryPreview(shop: string): Promise<
   {
     variantId: string;
@@ -561,14 +589,7 @@ export async function inventoryPreview(shop: string): Promise<
   const settings = await db.syncSettings.findUniqueOrThrow({ where: { shop } });
   const mapping = parseMapping(settings.mapping);
   const variants = await loadInventoryVariants(shop, mapping.locationId);
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const { sku } of variants) {
-    if (!sku?.trim()) continue;
-    if (seen.has(sku)) duplicates.add(sku);
-    seen.add(sku);
-  }
-  const skus = [...seen].filter((sku) => !duplicates.has(sku));
+  const { duplicates, skus } = inventorySkus(variants);
   const matches = new Map<string, { odoo: number | null; odooName: string }>();
   const errors = new Map<string, { error: string; issue: CatalogIssue }>();
   const batchSize = 200;
@@ -634,6 +655,7 @@ export async function publishInventory(shop: string): Promise<void> {
     const before = await loadInventorySnapshot(shop);
     await reconcileOrders(shop);
     const due = await db.syncJob.findMany({
+      select: { id: true },
       where: {
         shop,
         status: { in: ["queued", "retry", "processing"] },
@@ -645,10 +667,31 @@ export async function publishInventory(shop: string): Promise<void> {
       assertExecutionTime();
       await processOdooDelivery(job.id);
     }
-    const jobs = await db.syncJob.findMany({ where: { shop } });
+    // Only open commitments need completed jobs. Unfinished deductions can
+    // block a SKU even when their order is absent from the Shopify snapshot.
+    const jobs = await db.syncJob.findMany({
+      where: {
+        shop,
+        OR: [
+          { status: { notIn: ["synced", "manual"] } },
+          { orderId: { in: before.orders.map((order) => numericId(order.id)) } },
+        ],
+      },
+      select: { orderId: true, status: true, lines: true },
+      orderBy: { orderId: "asc" },
+    });
+    const completedOrders = new Set<string>();
+    const pendingJobs = [];
+    for (const job of jobs) {
+      if (job.status === "synced" || job.status === "manual") {
+        completedOrders.add(job.orderId);
+      } else pendingJobs.push(job);
+    }
     const holds = await db.productReview.findMany({
       where: { shop, clearedAt: null },
+      select: { sku: true },
     });
+    const heldSkus = new Set(holds.map((hold) => hold.sku));
     if (holds.some((h) => !h.sku))
       throw new SyncError(
         "Unmatched refund/cancellation requires manual review before publishing.",
@@ -658,11 +701,10 @@ export async function publishInventory(shop: string): Promise<void> {
       throw new SyncError(
         "Shopify commitments changed during reconciliation. Retry next cycle.",
       );
-    const duplicateSkus = new Set(
-      snapshot.variants
-        .filter((v, i, all) => all.findIndex((x) => x.sku === v.sku) !== i)
-        .map((v) => v.sku),
-    );
+    const { duplicates: duplicateSkus, skus: eligibleSkus } =
+      inventorySkus(snapshot.variants);
+    const variantIds = new Set(snapshot.variants.map((variant) => variant.id));
+    const blockedByOrder = deductionBlocks(pendingJobs, variantIds);
     const commitments = new Map<
       string,
       { total: number; unaccounted: number }
@@ -702,11 +744,7 @@ export async function publishInventory(shop: string): Promise<void> {
           const key = line.variant.id,
             old = commitments.get(key) || { total: 0, unaccounted: 0 };
           const paid = order.displayFinancialStatus === "PAID";
-          const done = jobs.some(
-            (j) =>
-              j.orderId === numericId(order.id) &&
-              ["synced", "manual"].includes(j.status),
-          );
+          const done = completedOrders.has(numericId(order.id));
           const time = paidTime(order),
             historical =
               paid &&
@@ -728,9 +766,6 @@ export async function publishInventory(shop: string): Promise<void> {
     let errors = 0;
     let inventoryMatchCount = 0;
     const rows: CatalogRow[] = [];
-    const eligibleSkus = snapshot.variants
-      .map((variant) => variant.sku)
-      .filter((sku): sku is string => Boolean(sku?.trim()) && !duplicateSkus.has(sku));
     const skuIssues = new Map<string, { issue: CatalogIssue; error: string }>();
     const balanceIssues = new Map<number, SyncError>();
     const productsBySku = new Map<string, Product>();
@@ -750,7 +785,12 @@ export async function publishInventory(shop: string): Promise<void> {
       );
       for (const [id, free] of stock) balances.set(id, free);
     }
+    const checks: InventoryCheck[] = [];
     for (const variant of snapshot.variants) {
+      if (checks.length >= 500) {
+        await recordInventoryChecks(shop, mapping.locationId, checks);
+        checks.length = 0;
+      }
       assertExecutionTime();
       const expected = quantity(variant, "available");
       const row: CatalogRow = {
@@ -763,15 +803,17 @@ export async function publishInventory(shop: string): Promise<void> {
       };
       rows.push(row);
       try {
+        const deductionError = blockedByOrder(variant);
         if (!variant.sku?.trim() || duplicateSkus.has(variant.sku)) {
           row.issue = !variant.sku?.trim() ? "missing_sku" : "duplicate_sku";
           row.status = "skipped";
-          row.error = "Missing or duplicate Shopify SKU.";
+          row.error = deductionError ?? "Missing or duplicate Shopify SKU.";
           continue;
         }
         const product = productsBySku.get(variant.sku);
         if (!product) {
           Object.assign(row, skuIssues.get(variant.sku));
+          if (deductionError) row.error = deductionError;
           row.status = "skipped";
           continue;
         }
@@ -779,22 +821,11 @@ export async function publishInventory(shop: string): Promise<void> {
         row.odooName = product.name;
         if (Number.isSafeInteger(product.free_qty))
           row.source = String(product.free_qty);
-        if (holds.some((h) => h.sku === variant.sku))
+        if (heldSkus.has(variant.sku))
           throw new SyncError(
             `SKU ${variant.sku}: manual Odoo correction awaits review.`,
           );
-        if (
-          jobs.some(
-            (j) =>
-              !["synced", "manual"].includes(j.status) &&
-              (j.lines as PaidOrder["lines"]).some(
-                (l) => l.sku === variant.sku || !l.sku,
-              ),
-          )
-        )
-          throw new SyncError(
-            `SKU ${variant.sku}: paid-order deduction is incomplete.`,
-          );
+        if (deductionError) throw new SyncError(deductionError);
         const commitment = commitments.get(variant.id) || {
           total: 0,
           unaccounted: 0,
@@ -817,6 +848,12 @@ export async function publishInventory(shop: string): Promise<void> {
         row.target = String(target);
         if (target === expected) {
           row.status = "aligned";
+          checks.push({
+            inventoryItemId: variant.inventoryItem.id,
+            sku: variant.sku,
+            expected,
+            error: null,
+          });
           inventoryMatchCount++;
           continue;
         }
@@ -835,15 +872,11 @@ export async function publishInventory(shop: string): Promise<void> {
           );
         const pending = await db.syncJob.findMany({
           where: { shop, status: { notIn: ["synced", "manual"] } },
+          select: { lines: true, orderId: true },
+          orderBy: { orderId: "asc" },
         });
-        if (
-          pending.some((j) =>
-            (j.lines as PaidOrder["lines"]).some(
-              (l) => l.sku === variant.sku || !l.sku,
-            ),
-          )
-        )
-          throw new SyncError("A new paid-order job is awaiting deduction.");
+        const newBlock = deductionBlocks(pending, variantIds)(variant);
+        if (newBlock) throw new SyncError(newBlock);
         if (
           await db.productReview.count({
             where: {
@@ -958,21 +991,15 @@ export async function publishInventory(shop: string): Promise<void> {
         if (error instanceof ExecutionDeadlineError) throw error;
         errors++;
         row.error = publicError(error);
-        await db.inventoryPublish.create({
-          data: {
-            id: randomUUID(),
-            shop,
-            inventoryItemId: variant.inventoryItem.id,
-            sku: variant.sku,
-            locationId: mapping.locationId,
-            expected: quantity(variant, "available"),
-            target: quantity(variant, "available"),
-            status: "blocked",
-            error: publicError(error),
-          },
+        checks.push({
+          inventoryItemId: variant.inventoryItem.id,
+          sku: variant.sku,
+          expected,
+          error: row.error,
         });
       }
     }
+    await recordInventoryChecks(shop, mapping.locationId, checks);
     await saveCatalog(
       shop,
       "inventory",

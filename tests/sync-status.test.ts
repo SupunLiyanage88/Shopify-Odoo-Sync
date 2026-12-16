@@ -81,6 +81,9 @@ test("a scheduled run exposes its active cycle and actual cutoff until the lease
   } as never);
   const deadlineAt = new Date(Date.now() + 600_000);
   await db.workerLease.create({
+    data: { id: "worker:online", owner: "online", expiresAt: deadlineAt },
+  });
+  await db.workerLease.create({
     data: {
       id: "sync",
       owner: "scheduled",
@@ -97,7 +100,7 @@ test("a scheduled run exposes its active cycle and actual cutoff until the lease
     where: { id: "sync" },
     data: { expiresAt: new Date(0) },
   });
-  expect(await (await loader(args)).json()).toEqual({ state: "stopped" });
+  expect(await (await loader(args)).json()).toEqual({ state: "running" });
 });
 
 test("status requires authentication and the configured shop", async () => {

@@ -22,6 +22,7 @@ async function runStockCycle(shop: string, now: Date) {
         nextAttempt: { lte: now },
       },
       orderBy: { createdAt: "asc" },
+      select: { id: true },
     });
     for (const job of jobs) {
       assertExecutionTime();
@@ -83,6 +84,7 @@ export async function runSyncCycle(now: Date, phase: SyncPhase = "all"): Promise
         enabled: true,
         ...(phase === "prices" ? { pricePublishing: true } : {}),
       },
+      select: { shop: true, pricePublishing: true },
     });
     for (const settings of shops) {
       assertShop(settings.shop);
