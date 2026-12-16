@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { fakeShopify } from "./shopify-fake";
-import { activate, fakeOdoo, shop } from "./fixtures";
+import { activate, fakeOdoo, mapping, paid, shop } from "./fixtures";
 import db from "../app/db.server";
 import { processOdooDelivery } from "../app/sync/odoo.server";
 import { publishInventory, reconcileOrders } from "../app/sync/shopify.server";
@@ -82,6 +82,87 @@ test("failed deductions and duplicate SKUs block publication", async () => {
   await publishInventory(shop);
   expect(s.mutations).toHaveLength(0);
 });
+test.each(["SKU-1", ""])(
+  "a pending deduction outside open orders still blocks publication for SKU '%s'",
+  async (sku) => {
+    const s = fakeShopify();
+    const { state } = fakeOdoo();
+    const job = await activate();
+    await processOdooDelivery(job.id);
+    state.stock = 20;
+    await db.syncJob.create({
+      data: {
+        shop,
+        mapping,
+        orderId: "999",
+        paidAt: paid.paidAt,
+        lines: [{ ...paid.lines[0], sku }],
+        nextAttempt: new Date(Date.now() + 60_000),
+      },
+    });
+    await publishInventory(shop);
+    await publishInventory(shop);
+    expect(s.mutations).toHaveLength(0);
+    expect(await db.inventoryPublish.count()).toBe(1);
+    expect((await db.inventoryPublish.findFirstOrThrow()).error).toContain(
+      "Shopify order 999: paid-order deduction is incomplete",
+    );
+    await db.syncJob.updateMany({
+      where: { orderId: "999" },
+      data: { status: "manual" },
+    });
+    state.stock = s.available;
+    await publishInventory(shop);
+    await publishInventory(shop);
+    expect(await db.inventoryPublish.count()).toBe(2);
+    expect(
+      await db.inventoryPublish.count({ where: { status: "aligned" } }),
+    ).toBe(1);
+    expect(s.mutations).toHaveLength(0);
+  },
+);
+test.each([
+  { tracked: false, variantId: "", blocked: false },
+  {
+    tracked: true,
+    variantId: "gid://shopify/ProductVariant/12",
+    blocked: false,
+  },
+  { tracked: true, variantId: "", blocked: true },
+  {
+    tracked: true,
+    variantId: "gid://shopify/ProductVariant/9999",
+    blocked: true,
+  },
+])(
+  "missing SKU with tracking $tracked and variant '$variantId'",
+  async ({ tracked, variantId, blocked }) => {
+    const s = fakeShopify();
+    s.extraUnmatched = true;
+    const { state } = fakeOdoo();
+    const job = await activate();
+    await processOdooDelivery(job.id);
+    state.stock = 20;
+    await db.syncJob.create({
+      data: {
+        shop,
+        mapping,
+        orderId: "888",
+        paidAt: paid.paidAt,
+        status: "blocked",
+        lines: [
+          { ...paid.lines[0], inventoryTracked: tracked, variantId, sku: null },
+        ],
+      },
+    });
+    await publishInventory(shop);
+    expect(s.available).toBe(blocked ? 8 : 20);
+    if (blocked)
+      expect((await db.inventoryPublish.findFirstOrThrow()).error).toContain(
+        "Shopify order 888",
+      );
+  },
+);
 test("compare-and-set conflict never forces inventory", async () => {
   const s = fakeShopify();
   const { state } = fakeOdoo();

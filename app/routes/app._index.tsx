@@ -44,6 +44,7 @@ const jobLabels: Record<string, string> = {
   manual: "Handled manually",
 };
 const publishLabels: Record<string, string> = {
+  aligned: "Already aligned",
   synced: "Published",
   pending: "Pending",
   not_sent: "Unsent",
@@ -53,6 +54,23 @@ const publishLabels: Record<string, string> = {
 };
 
 const historyPageSize = 25;
+
+function InventoryError({ shop, message }: { shop: string; message: string }) {
+  const order = /^Shopify order (\d+): paid-order deduction/.exec(message)?.[1];
+  return (
+    <p className={styles.errorText}>
+      {message}
+      {order && (
+        <>
+          {" "}
+          <a href={`https://${shop}/admin/orders/${order}`} target="_blank" rel="noreferrer">
+            Open order in Shopify
+          </a>
+        </>
+      )}
+    </p>
+  );
+}
 
 function HistoryLinks({
   links,
@@ -939,7 +957,7 @@ export default function Index() {
                     </strong>
                     <span
                       className={
-                        p.status === "synced"
+                        p.status === "synced" || p.status === "aligned"
                           ? styles.successBadge
                           : styles.warningBadge
                       }
@@ -967,10 +985,10 @@ export default function Index() {
                           ? "Published available"
                           : "Target available"}
                       </dt>
-                      <dd>{p.target}</dd>
+                      <dd>{p.status === "blocked" ? "Not published" : p.target}</dd>
                     </div>
                   </dl>
-                  {p.error && <p className={styles.errorText}>{p.error}</p>}
+                  {p.error && <InventoryError shop={data.shop} message={p.error} />}
                 </li>
               ))}
             </ul>

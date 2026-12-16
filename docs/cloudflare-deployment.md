@@ -2,6 +2,12 @@
 
 Use Node.js 22 and run `npm ci`. The Worker serves React Router and static assets. Its cron runs order and inventory sync and then price sync every five minutes when sync is enabled. Price sync has a separate request budget so a busy stock run cannot use it up. Another instance of the Durable Object handles Shopify and Odoo requests in separate invocations. PostgreSQL stores Shopify sessions, the job backlog, and the worker lease.
 
+## Branch previews
+
+Use `npm run cloudflare:build` and `npx wrangler preview` for non-production branches. The default `npm run build` also selects the Worker build when Workers Builds sets `WORKERS_CI=1`. Check for `build/cloudflare/server/wrangler.json` in the build output. A log showing only `build/server/index.js` indicates a Node build.
+
+Branch previews are public build checks. The root returns a status message, application routes and webhooks return 403, and scheduled sync is disabled. Keep live credentials and Hyperdrive out of the preview base configuration. Use isolated staging below for dashboard and sync testing. Reserve `npx wrangler deploy` for the intended deployment branch.
+
 ## Configure staging
 
 1. Use a staging Shopify app and store, a separate PostgreSQL database, and a test Odoo database. Load that PostgreSQL database's migration URLs into your shell and run `npm run db:migrate` to initialize the `timyinc_connector` schema. For an existing database, confirm which migration history it follows before applying pending migrations.
