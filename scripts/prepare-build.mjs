@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
-const cloudflare = process.argv.includes("--cloudflare");
+const cloudflare = process.argv.includes("--cloudflare") || process.env.WORKERS_CI === "1";
 const serverless =
   process.env.NETLIFY === "true" ||
   process.env.VERCEL === "1" ||
@@ -34,12 +34,13 @@ execFileSync(
   { stdio: "inherit" },
 );
 
-if (cloudflare)
-  execFileSync(process.execPath, ["node_modules/@react-router/dev/bin.js", "build"], {
-    stdio: "inherit",
-    env: {
+execFileSync(process.execPath, ["node_modules/@react-router/dev/bin.js", "build"], {
+  stdio: "inherit",
+  env: cloudflare
+    ? {
       ...process.env,
       CLOUDFLARE_BUILD: "1",
       CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
-    },
-  });
+    }
+    : process.env,
+});

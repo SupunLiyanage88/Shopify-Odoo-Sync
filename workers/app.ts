@@ -5,6 +5,7 @@ import { runSyncCycle } from "../app/sync/worker.server";
 import { withDatabase } from "./database";
 
 interface Bindings {
+  CONNECTOR_PREVIEW?: string;
   DATABASE: { connectionString: string };
   SYNC_RUNNER: {
     getByName(name: string): { fetch(request: Request): Promise<Response> };
@@ -23,7 +24,7 @@ export class SyncRunner {
   constructor(_state: unknown, private readonly env: Bindings) {}
 
   async fetch(request: Request): Promise<Response> {
-    if (request.method !== "POST" || this.env.CLOUDFLARE_SYNC_ENABLED !== "true")
+    if (this.env.CONNECTOR_PREVIEW === "true" || request.method !== "POST" || this.env.CLOUDFLARE_SYNC_ENABLED !== "true")
       return new Response(null, { status: 403 });
 
     const path = new URL(request.url).pathname;
@@ -53,10 +54,20 @@ export class SyncRunner {
 
 export default {
   fetch(request: Request, env: Bindings) {
+    if (env.CONNECTOR_PREVIEW === "true") {
+      const root = new URL(request.url).pathname === "/";
+      return new Response(
+        "Shopify–Odoo build preview. Store access, webhooks and sync are disabled.",
+        {
+          status: root && ["GET", "HEAD"].includes(request.method) ? 200 : 403,
+          headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" },
+        },
+      );
+    }
     return withDatabase(env.DATABASE.connectionString, () => handleRequest(request));
   },
   async scheduled(_controller: unknown, env: Bindings) {
-    if (env.CLOUDFLARE_SYNC_ENABLED !== "true") return;
+    if (env.CONNECTOR_PREVIEW === "true" || env.CLOUDFLARE_SYNC_ENABLED !== "true") return;
     const runner = env.SYNC_RUNNER.getByName("shopify-odoo");
     async function run(path: string) {
       const response = await runner.fetch(new Request(`https://sync.internal${path}`, {

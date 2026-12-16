@@ -6,6 +6,14 @@
   "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "observability": { "enabled": true },
   "assets": { "directory": "./build/cloudflare/client" },
+  "previews": {
+    "vars": {
+      "CONNECTOR_PREVIEW": "true",
+      "CLOUDFLARE_SYNC_ENABLED": "false",
+      "CLOUDFLARE_ALLOW_WRITES": "false",
+      "LIVE_TEST_CONFIRMED": "false"
+    }
+  },
   "vars": {
     "SHOPIFY_APP_URL": "https://shopify-odoo-sync.liyanagesupun10.workers.dev",
     "ODOO_URL": "https://timyinc.odoo.com",
