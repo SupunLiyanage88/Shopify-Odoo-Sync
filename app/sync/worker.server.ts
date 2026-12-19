@@ -4,6 +4,7 @@ import { assertShop, getWorkerOwner, publicError, SyncError } from "./jobs.serve
 import { processOdooDelivery } from "./odoo.server";
 import { publishPrices } from "./prices.server";
 import { publishInventory, reconcileOrders } from "./shopify.server";
+import { recoverSkuOrders } from "./sku-recovery.server";
 let running = false;
 
 export type SyncPhase = "all" | "stock" | "prices";
@@ -15,6 +16,7 @@ async function runStockCycle(shop: string, now: Date) {
       data: { heartbeat: new Date() },
     });
     await reconcileOrders(shop);
+    await recoverSkuOrders(shop, now);
     const jobs = await db.syncJob.findMany({
       where: {
         shop,

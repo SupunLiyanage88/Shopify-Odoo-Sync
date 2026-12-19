@@ -1233,7 +1233,7 @@ export default function Index() {
                     <p className={styles.hint}>
                       {data.settings.enabled
                         ? "Disable sync before changing locations."
-                        : "Test connections first to load available locations. Saving locations requires a new stock preview."}
+                        : "Test connections to load locations. Existing orders in the queue keep their original warehouse and Shopify location. Preview stock again after saving."}
                     </p>
                     <div>
                       <s-button
