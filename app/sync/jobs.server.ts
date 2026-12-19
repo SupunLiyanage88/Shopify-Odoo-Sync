@@ -31,6 +31,13 @@ let workerOwner: string | undefined;
 export function getWorkerOwner(): string {
   return (workerOwner ??= randomUUID());
 }
+export const missingSkuPrefix = "Missing SKU.";
+export const missingReferenceSuffix =
+  ": expected one existing Odoo Internal Reference; found 0.";
+export const skuCheckInterval = 5 * 60_000;
+export function missingSkuMessage(item: string) {
+  return `${missingSkuPrefix} Set the Shopify SKU for ${item} to its Odoo Internal Reference. Automatic checks continue.`;
+}
 export class SyncError extends Error {
   constructor(
     message: string,

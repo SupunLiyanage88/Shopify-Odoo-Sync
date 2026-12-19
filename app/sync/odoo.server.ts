@@ -8,6 +8,10 @@ import {
 } from "./execution.server";
 import {
   assertWritable,
+  missingReferenceSuffix,
+  missingSkuMessage,
+  missingSkuPrefix,
+  skuCheckInterval,
   parseMapping,
   publicError,
   SyncError,
@@ -324,7 +328,7 @@ export async function resolveProducts(
 ): Promise<Map<string, Product>> {
   if (skus.some((s) => !s.trim()))
     throw new SyncError(
-      "Missing SKU. Update Shopify to match an Odoo Internal Reference.",
+      `${missingSkuPrefix} Update Shopify to match an Odoo Internal Reference.`,
     );
   const metadata = await odooCall<
     Record<
@@ -391,7 +395,9 @@ export async function resolveProducts(
     let error: SyncError | undefined;
     if (matches.length !== 1) {
       error = new SyncError(
-        `SKU ${sku}: expected one existing Odoo Internal Reference; found ${matches.length}.`,
+        matches.length === 0
+          ? `SKU ${sku}${missingReferenceSuffix}`
+          : `SKU ${sku}: expected one existing Odoo Internal Reference; found ${matches.length}.`,
       );
     } else if (
       !p.is_storable ||
@@ -493,6 +499,17 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
           data: { status: "synced", error: null },
         });
         return;
+      }
+      const blank = lines.find((line) => !line.sku?.trim());
+      if (blank) {
+        const item = blank.name || blank.variantId || "Unidentified order item";
+        if (!blank.variantId)
+          throw new SyncError(
+            `${item}: no Shopify variant or SKU. Review the order manually.`,
+            false,
+            true,
+          );
+        throw new SyncError(missingSkuMessage(item));
       }
       const products = await resolveProducts(
         lines.map((l) => l.sku || ""),
@@ -918,6 +935,9 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
     if (error instanceof ExecutionDeadlineError) throw error;
     job = await db.syncJob.findUniqueOrThrow({ where: { id: jobId } });
     const attempts = job.attempts + 1;
+    const message = publicError(error);
+    const skuCheck =
+      message.startsWith(missingSkuPrefix) || message.endsWith(missingReferenceSuffix);
     const transient =
       error instanceof SyncError && error.transient && attempts < 5;
     await db.syncJob.update({
@@ -930,9 +950,10 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
             ? "review"
             : "blocked",
         nextAttempt: new Date(
-          Date.now() + Math.min(600000, 10000 * 2 ** attempts),
+          Date.now() +
+            (skuCheck ? skuCheckInterval : Math.min(600000, 10000 * 2 ** attempts)),
         ),
-        error: publicError(error),
+        error: message,
       },
     });
   }

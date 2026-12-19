@@ -18,6 +18,7 @@ export function fakeShopify() {
   };
   const state = {
     available: 8,
+    currentSku: "SKU-1" as string | null,
     committed: 2,
     reserved: 0,
     paid: true,
@@ -242,7 +243,7 @@ export function fakeShopify() {
         };
       } else if (query.includes("CurrentSkus"))
         data = {
-          nodes: [{ id: "gid://shopify/ProductVariant/9", sku: "SKU-1" }],
+          nodes: [{ id: "gid://shopify/ProductVariant/9", sku: state.currentSku }],
         };
       else if (query.includes("Locations"))
         data = {

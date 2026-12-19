@@ -6,32 +6,25 @@ import type { PaidOrder } from "./jobs.server";
 
 type Job = { orderId: string; lines: Prisma.JsonValue };
 
-export function deductionBlocks(jobs: Job[], variants: Set<string>) {
+export function deductionBlocks(jobs: Job[]) {
   const bySku = new Map<string, string>();
   const byVariant = new Map<string, string>();
-  let unknown: string | undefined;
   // Keep one deterministic example per blocker even when many orders overlap.
   for (const { orderId, lines } of jobs) {
     for (const line of lines as PaidOrder["lines"]) {
       if (line.inventoryTracked === false) continue;
       if (line.sku?.trim() && !bySku.has(line.sku))
         bySku.set(line.sku, orderId);
-      if (line.variantId && variants.has(line.variantId)) {
+      if (line.variantId) {
         if (!byVariant.has(line.variantId))
           byVariant.set(line.variantId, orderId);
-      } else if (!line.sku?.trim()) {
-        unknown ??= orderId;
       }
     }
   }
   return (variant: { id: string; sku: string | null }) => {
-    const order =
-      unknown ?? byVariant.get(variant.id) ?? bySku.get(variant.sku ?? "");
+    const order = byVariant.get(variant.id) ?? bySku.get(variant.sku ?? "");
     if (!order) return;
-    const reason = unknown
-      ? "A tracked line has no SKU or matching variant. All stock updates are paused."
-      : "Review this order in Paid orders.";
-    return `Shopify order ${order}: paid-order deduction is incomplete. ${reason}`;
+    return `Shopify order ${order}: paid-order deduction is incomplete. Review this order in Paid orders.`;
   };
 }
 

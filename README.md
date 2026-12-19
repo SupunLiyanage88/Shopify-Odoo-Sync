@@ -6,7 +6,9 @@ Single-store embedded app for `aea082-3.myshopify.com` and Odoo 19 Online at `ht
 - Paid orders create one outgoing Odoo delivery, with persistent deduplication and restart recovery.
 - Publish Odoo available-to-sell stock to one Shopify location, retaining unpaid Shopify commitments.
 - Automatically publish Odoo variant Sales Price to matched Shopify variants after an operator previews and enables price sync.
-- Failed/ambiguous orders and refund/cancellation corrections require operator review. No automated Odoo returns.
+- A pending paid order holds only its tracked variants and matching SKUs. All tracked lines stay on hold until the order's single delivery completes. An unidentified line goes to manual review without pausing unrelated products.
+- Every five minutes the stock worker can recheck up to 20 due orders missing a Shopify SKU or Odoo match, oldest due first. It uses the original Shopify variant IDs and paid quantities. Larger queues may take additional cycles. Use **Activity → Paid orders → Retry after correction** for an immediate retry.
+- Deleted variants, changed nonblank SKUs, ambiguous matches and refund/cancellation corrections require operator review. No automated Odoo returns.
 
 ## Local setup
 

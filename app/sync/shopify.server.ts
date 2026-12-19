@@ -451,6 +451,7 @@ export async function loadLocations(
 export async function readCurrentSkus(
   shop: string,
   ids: string[],
+  allowDeleted = false,
 ): Promise<Map<string, string | null>> {
   if (ids.some((id) => !/^gid:\/\/shopify\/ProductVariant\/\d+$/.test(id)))
     throw new SyncError(
@@ -476,7 +477,7 @@ export async function readCurrentSkus(
     );
     for (const node of data.nodes) if (node) skus.set(node.id, node.sku);
   }
-  if (ids.some((id) => !skus.has(id)))
+  if (!allowDeleted && ids.some((id) => !skus.has(id)))
     throw new SyncError(
       "A Shopify variant no longer exists. Manual review required.",
     );
@@ -703,8 +704,8 @@ export async function publishInventory(shop: string): Promise<void> {
       );
     const { duplicates: duplicateSkus, skus: eligibleSkus } =
       inventorySkus(snapshot.variants);
-    const variantIds = new Set(snapshot.variants.map((variant) => variant.id));
-    const blockedByOrder = deductionBlocks(pendingJobs, variantIds);
+    const blockedByOrder = deductionBlocks(pendingJobs);
+    const pendingOrderIds = new Set(pendingJobs.map((job) => job.orderId));
     const commitments = new Map<
       string,
       { total: number; unaccounted: number }
@@ -737,6 +738,10 @@ export async function publishInventory(shop: string): Promise<void> {
           const line = order.lineItems.nodes.find(
             (l) => l.id === remaining.lineItem.id,
           );
+          // Deleted variants cannot be published. Each remaining variant must
+          // still reconcile its own committed quantity before any write.
+          if (line && !line.variant && pendingOrderIds.has(numericId(order.id)))
+            continue;
           if (!line?.variant)
             throw new SyncError(
               "A committed Shopify item has no variant match.",
@@ -875,7 +880,7 @@ export async function publishInventory(shop: string): Promise<void> {
           select: { lines: true, orderId: true },
           orderBy: { orderId: "asc" },
         });
-        const newBlock = deductionBlocks(pending, variantIds)(variant);
+        const newBlock = deductionBlocks(pending)(variant);
         if (newBlock) throw new SyncError(newBlock);
         if (
           await db.productReview.count({

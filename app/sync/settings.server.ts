@@ -65,12 +65,7 @@ export async function applySettingsAction(
   if (intent === "saveMapping") {
     if (settings.enabled)
       throw new SyncError("Disable sync before changing locations.");
-    if (
-      await db.syncJob.count({
-        where: { shop, status: { notIn: ["synced", "manual"] } },
-      })
-    )
-      throw new SyncError("Resolve unfinished jobs before changing locations.");
+    // Existing paid orders retain the mapping captured when they were queued.
     const warehouse = (await checkOdooConnection()).find(
       (w) => w.warehouseId === Number(form.get("warehouseId")),
     );
@@ -296,8 +291,8 @@ export async function applySettingsAction(
         l.inventoryTracked ? { ...l, sku: skus.get(l.variantId) || null } : l,
       );
     }
-    await db.syncJob.update({
-      where: { id: job.id },
+    const retry = await db.syncJob.updateMany({
+      where: { id: job.id, shop, status: job.status, updatedAt: job.updatedAt },
       data: {
         lines,
         status: "queued",
@@ -306,6 +301,8 @@ export async function applySettingsAction(
         error: null,
       },
     });
+    if (!retry.count)
+      throw new SyncError("The order changed during retry. Refresh Paid orders.");
     return {
       message:
         "Queued for reconciliation using the original delivery and location.",

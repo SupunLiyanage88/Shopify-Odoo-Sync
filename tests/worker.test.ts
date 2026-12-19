@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { fakeShopify } from "./shopify-fake";
-import { activate, fakeOdoo, shop } from "./fixtures";
+import { activate, fakeOdoo, paid, shop } from "./fixtures";
 import db from "../app/db.server";
 import { runSyncCycle, startSyncWorker } from "../app/sync/worker.server";
 import { getWorkerOwner } from "../app/sync/jobs.server";
@@ -18,6 +18,74 @@ test("overlapping cycles and restart never repeat a done delivery", async () => 
   expect(s.available).toBe(8);
   expect(state.creates).toBe(1);
 });
+test("a missing SKU recovers after Shopify and Odoo match, exactly once", async () => {
+  const s = fakeShopify();
+  const { state } = fakeOdoo();
+  const { id } = await activate();
+  const where = { id };
+  const read = () => db.syncJob.findUniqueOrThrow({ where });
+  s.currentSku = null;
+  await db.syncJob.update({
+    where,
+    data: {
+      lines: [
+        { ...paid.lines[0], sku: null, name: "Blue shirt" },
+        { ...paid.lines[0], sku: null, inventoryTracked: false, variantId: "" },
+      ],
+    },
+  });
+  await runSyncCycle(new Date());
+  const blocked = await read();
+  expect(blocked.status).toBe("blocked");
+  expect(blocked.error).toContain("Blue shirt");
+  await runSyncCycle(blocked.nextAttempt);
+  const next = (await read()).nextAttempt;
+  expect(next.getTime() - blocked.nextAttempt.getTime()).toBe(300_000);
+  expect(s.mutations).toHaveLength(0);
+  s.currentSku = "SKU-1";
+  state.matches = 0;
+  await runSyncCycle(next);
+  expect((await read()).error).toContain("found 0");
+  expect(state.creates).toBe(0);
+  state.matches = 1;
+  await runSyncCycle((await read()).nextAttempt);
+  await runSyncCycle(new Date());
+  expect((await read()).status).toBe("synced");
+  expect(state.stock).toBe(8);
+  expect(state.creates).toBe(1);
+});
+
+test("a deleted variant goes to review without stopping another order", async () => {
+  const s = fakeShopify();
+  const { state } = fakeOdoo();
+  const { mapping, paidAt } = await activate();
+  const job = await db.syncJob.create({
+    data: {
+      mapping: mapping!,
+      paidAt,
+      shop,
+      orderId: "102",
+      lines: [
+        {
+          ...paid.lines[0],
+          sku: null,
+          variantId: "gid://shopify/ProductVariant/999",
+        },
+      ],
+      status: "blocked",
+      error: "Missing SKU. Update Shopify to match an Odoo Internal Reference.",
+      nextAttempt: new Date(0),
+    },
+  });
+  state.stock = 15;
+  await runSyncCycle(new Date());
+  expect(
+    (await db.syncJob.findUniqueOrThrow({ where: { id: job.id } })).status,
+  ).toBe("review");
+  expect(state.creates).toBe(1);
+  expect(s.available).toBe(13);
+});
+
 test("uninstall prevents queued jobs from mutating either inventory", async () => {
   const s = fakeShopify();
   const { state } = fakeOdoo();

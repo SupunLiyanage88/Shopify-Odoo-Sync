@@ -128,11 +128,12 @@ test.each([
     variantId: "gid://shopify/ProductVariant/12",
     blocked: false,
   },
-  { tracked: true, variantId: "", blocked: true },
+  { tracked: true, variantId: "", blocked: false },
+  { tracked: true, variantId: paid.lines[0].variantId, blocked: true },
   {
     tracked: true,
     variantId: "gid://shopify/ProductVariant/9999",
-    blocked: true,
+    blocked: false,
   },
 ])(
   "missing SKU with tracking $tracked and variant '$variantId'",
@@ -163,6 +164,27 @@ test.each([
       );
   },
 );
+test("an unidentified line leaves other tracked lines on the same order held", async () => {
+  const s = fakeShopify();
+  const { state } = fakeOdoo();
+  const job = await activate();
+  await db.syncJob.update({
+    where: { id: job.id },
+    data: {
+      lines: [...paid.lines, { ...paid.lines[0], sku: null, variantId: "" }],
+    },
+  });
+  await processOdooDelivery(job.id);
+  await publishInventory(shop);
+  expect(state.creates).toBe(0);
+  expect(s.mutations).toHaveLength(0);
+  expect(
+    (await db.syncJob.findUniqueOrThrow({ where: { id: job.id } })).status,
+  ).toBe("review");
+  expect((await db.inventoryPublish.findFirstOrThrow()).error).toContain(
+    "Shopify order 101",
+  );
+});
 test("compare-and-set conflict never forces inventory", async () => {
   const s = fakeShopify();
   const { state } = fakeOdoo();
