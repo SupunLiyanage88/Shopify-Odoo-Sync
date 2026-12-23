@@ -1,5 +1,8 @@
 import { PrismaClient } from "@prisma/client";
 
+const databaseUrl = process.env.DATABASE_URL;
+export const databaseSchema = URL.parse(databaseUrl ?? "")?.searchParams.get("schema") || "public";
+
 declare global {
   // eslint-disable-next-line no-var
   var prismaGlobal: PrismaClient;
@@ -23,7 +26,7 @@ export function runtimeDatabaseUrl(value: string | undefined) {
 const prisma =
   global.prismaGlobal ??
   new PrismaClient({
-    datasourceUrl: runtimeDatabaseUrl(process.env.DATABASE_URL),
+    datasourceUrl: runtimeDatabaseUrl(databaseUrl),
   });
 if (process.env.NODE_ENV !== "production") global.prismaGlobal = prisma;
 

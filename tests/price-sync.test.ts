@@ -283,3 +283,19 @@ test("disabling prices during Shopify session acquisition cancels the pending wr
   expect(writes).not.toHaveBeenCalled();
   expect((await settings()).pricePublishing).toBe(false);
 });
+
+test("a scheduled price-only run does not spend its budget reconciling orders", async () => {
+  const { writes } = await setup();
+  await submit("previewPrices");
+  await submit("enablePrices", "yes");
+  graphql.mockClear();
+
+  await runSyncCycle(new Date(), "prices");
+
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(graphql.mock.calls.some(([query]) => query.includes("ReconcileOrders"))).toBe(false);
+  expect(await settings()).toMatchObject({
+    priceError: null,
+    priceUpdatedAt: expect.any(Date),
+  });
+});

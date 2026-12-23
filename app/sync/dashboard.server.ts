@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import db from "../db.server";
+import { databaseTable } from "../db-tables.server";
 
 export const publishFailureStatuses = [
   "blocked",
@@ -11,8 +12,8 @@ export const publishFailureStatuses = [
 function publishFailures(shop: string, kind: "inventory" | "price") {
   const [table, item] =
     kind === "inventory"
-      ? [Prisma.sql`"InventoryPublish"`, Prisma.sql`"inventoryItemId"`]
-      : [Prisma.sql`"PricePublish"`, Prisma.sql`"variantId"`];
+      ? [databaseTable("InventoryPublish"), Prisma.sql`"inventoryItemId"`]
+      : [databaseTable("PricePublish"), Prisma.sql`"variantId"`];
   return {
     table,
     where: Prisma.sql`
@@ -45,21 +46,22 @@ export async function loadOverview(
 ) {
   const inventory = publishFailures(shop, "inventory");
   const prices = publishFailures(shop, "price");
+  const jobs = databaseTable("SyncJob");
   const [result] = await db.$queryRaw<OverviewRow[]>`
     SELECT
-      (SELECT COUNT(*) FROM "SyncJob"
+      (SELECT COUNT(*) FROM ${jobs}
         WHERE "shop" = ${shop} AND "status" IN (${Prisma.join(orderIssues)})) AS orders,
-      (SELECT COUNT(*) FROM "SyncJob"
+      (SELECT COUNT(*) FROM ${jobs}
         WHERE "shop" = ${shop} AND "status" IN (${Prisma.join(currentOrders)})) AS pending,
-      (SELECT COUNT(*) FROM "ProductReview"
+      (SELECT COUNT(*) FROM ${databaseTable("ProductReview")}
         WHERE "shop" = ${shop} AND "clearedAt" IS NULL) AS corrections,
       (SELECT COUNT(*) FROM ${inventory.table} AS entry WHERE ${inventory.where}) AS inventory,
       (SELECT COUNT(*) FROM ${prices.table} AS entry WHERE ${prices.where}) AS prices,
-      (SELECT "updatedAt" FROM "SyncJob" WHERE "shop" = ${shop} AND "status" = 'synced'
+      (SELECT "updatedAt" FROM ${jobs} WHERE "shop" = ${shop} AND "status" = 'synced'
         ORDER BY "updatedAt" DESC LIMIT 1) AS "lastOrder",
-      (SELECT "updatedAt" FROM "InventoryPublish" WHERE "shop" = ${shop} AND "status" = 'synced'
+      (SELECT "updatedAt" FROM ${inventory.table} WHERE "shop" = ${shop} AND "status" = 'synced'
         ORDER BY "updatedAt" DESC LIMIT 1) AS "lastInventory",
-      (SELECT "updatedAt" FROM "PricePublish" WHERE "shop" = ${shop} AND "status" = 'synced'
+      (SELECT "updatedAt" FROM ${prices.table} WHERE "shop" = ${shop} AND "status" = 'synced'
         ORDER BY "updatedAt" DESC LIMIT 1) AS "lastPrice"
   `;
   return {

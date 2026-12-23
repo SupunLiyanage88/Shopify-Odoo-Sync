@@ -4,8 +4,10 @@ import { Prisma } from "@prisma/client";
 import {
   assertShop,
   parseMapping,
+  pendingLine,
   SyncError,
-  type PaidOrder,
+  paidLines,
+  progressUpdates,
 } from "./jobs.server";
 import { checkOdooConnection } from "./odoo.server";
 import { priceCatalogRows, pricePreview, readPriceShop } from "./prices.server";
@@ -13,6 +15,7 @@ import {
   inventoryPreview,
   loadLocations,
   readCurrentSkus,
+  verifyCorrections,
 } from "./shopify.server";
 
 export async function applySettingsAction(
@@ -65,12 +68,7 @@ export async function applySettingsAction(
   if (intent === "saveMapping") {
     if (settings.enabled)
       throw new SyncError("Disable sync before changing locations.");
-    if (
-      await db.syncJob.count({
-        where: { shop, status: { notIn: ["synced", "manual"] } },
-      })
-    )
-      throw new SyncError("Resolve unfinished jobs before changing locations.");
+    // Existing paid orders retain the mapping captured when they were queued.
     const warehouse = (await checkOdooConnection()).find(
       (w) => w.warehouseId === Number(form.get("warehouseId")),
     );
@@ -277,6 +275,7 @@ export async function applySettingsAction(
   if (intent === "retryJob") {
     const job = await db.syncJob.findFirst({
       where: { id: String(form.get("id")), shop },
+      include: { progress: true },
     });
     if (!job || !["blocked", "review", "retry"].includes(job.status))
       throw new SyncError("Job is unavailable for retry.");
@@ -286,29 +285,74 @@ export async function applySettingsAction(
       })
     )
       throw new SyncError("Review manual order corrections before retrying.");
-    let lines = job.lines as PaidOrder["lines"];
+    const original = paidLines(job);
+    let lines = original;
     if (!job.deliveryId && !job.intent && !job.resolved) {
       const skus = await readCurrentSkus(
         shop,
-        lines.filter((l) => l.inventoryTracked).map((l) => l.variantId),
+        lines.filter(pendingLine).map((l) => l.variantId),
       );
+      const corrections = new Map<string, string>();
+      for (const line of lines.filter(pendingLine)) {
+        const sku = skus.get(line.variantId);
+        if (
+          line.sku?.trim() &&
+          line.sku !== sku &&
+          form.get("approveSkuChange") !== "yes"
+        )
+          throw new SyncError(
+            "SKU changed since payment. Check the variant and confirm the new reference before retrying.",
+          );
+        if (sku?.trim() && sku !== line.sku)
+          corrections.set(line.variantId, sku);
+      }
+      if ((await verifyCorrections(shop, corrections)).size)
+        throw new SyncError(
+          "A corrected Shopify SKU is not unique or could not be verified.",
+        );
       lines = lines.map((l) =>
-        l.inventoryTracked ? { ...l, sku: skus.get(l.variantId) || null } : l,
+        pendingLine(l)
+          ? {
+              ...l,
+              review: undefined,
+              issue: undefined,
+              sku: skus.get(l.variantId) || null,
+            }
+          : l,
       );
     }
-    await db.syncJob.update({
-      where: { id: job.id },
-      data: {
-        lines,
-        status: "queued",
-        attempts: 0,
-        nextAttempt: new Date(),
-        error: null,
-      },
-    });
+    try {
+      await db.syncJob.update({
+        where: {
+          id: job.id,
+          shop,
+          status: job.status,
+          revision: job.revision,
+          updatedAt: job.updatedAt,
+        },
+        data: {
+          revision: { increment: 1 },
+          checks: 0,
+          progress: { upsert: progressUpdates(job.id, lines, original) },
+          status: "queued",
+          attempts: 0,
+          nextAttempt: new Date(),
+          error: null,
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2025"
+      )
+        throw new SyncError(
+          "The order changed during retry. Refresh Paid orders.",
+        );
+      throw error;
+    }
     return {
       message:
-        "Queued for reconciliation using the original delivery and location.",
+        "Queued pending items for reconciliation at the original location.",
     };
   }
   if (intent === "confirmManualCorrection") {
@@ -322,22 +366,65 @@ export async function applySettingsAction(
         "This review is no longer pending. Refresh the list.",
       );
     await db.$transaction(async (tx) => {
+      const job = await tx.syncJob.findUnique({
+        where: { shop_orderId: { shop, orderId: hold.orderId } },
+        include: { progress: true },
+      });
       await tx.productReview.update({
-        where: { id: hold.id },
+        where: { id: hold.id, clearedAt: null },
         data: { clearedAt: new Date() },
       });
-      if (
-        !(await tx.productReview.count({
-          where: { shop, orderId: hold.orderId, clearedAt: null },
-        }))
-      )
-        await tx.syncJob.updateMany({
-          where: { shop, orderId: hold.orderId, status: "review" },
-          data: {
-            status: "manual",
-            error: "Manually reconciled in Odoo by the operator.",
-          },
-        });
+      if (!job && form.get("wholeOrder") !== "yes")
+        throw new SyncError(
+          "The paid order is unavailable. Reconcile the entire order before confirming.",
+        );
+      if (!job || job.status !== "review") return;
+      const lines = paidLines(job);
+      const affected = (line: (typeof lines)[number]) =>
+        hold.variantId
+          ? line.variantId === hold.variantId
+          : !!hold.sku && line.sku === hold.sku;
+      const uncertain =
+        job.intent ||
+        job.deliveryId ||
+        job.resolved ||
+        lines.filter(affected).length !== 1 ||
+        hold.eventKey.startsWith("changed:") ||
+        hold.reason.startsWith("Correct refunded order stock");
+      if (uncertain && form.get("wholeOrder") !== "yes")
+        throw new SyncError(
+          "Check every pending item and any in-flight Odoo delivery before confirming the entire order.",
+        );
+      const whole = uncertain || hold.eventKey.startsWith("cancel:");
+      const revised = lines.map((line) =>
+        pendingLine(line) && (whole || affected(line))
+          ? { ...line, manual: true, issue: undefined, review: undefined }
+          : line,
+      );
+      const held = await tx.productReview.count({
+        where: { shop, orderId: hold.orderId, clearedAt: null },
+      });
+      const pending = revised.some(pendingLine);
+      await tx.syncJob.update({
+        where: { id: job.id, revision: job.revision, status: "review" },
+        data: {
+          revision: { increment: 1 },
+          progress: { upsert: progressUpdates(job.id, revised, lines) },
+          ...(held
+            ? {}
+            : pending
+              ? {
+                  status: "blocked",
+                  autoCheck: false,
+                  error:
+                    "Correction recorded. Review the remaining items and retry.",
+                }
+              : {
+                  status: "manual",
+                  error: "Manually reconciled in Odoo by the operator.",
+                }),
+        },
+      });
     });
     return {
       message:

@@ -117,6 +117,44 @@ test("connection test reads warehouse metadata without inventory writes", async 
   expect(state.creates).toBe(0);
   expect(state.validates).toBe(0);
 });
+
+test("connection verification batches reads across multiple warehouses", async () => {
+  fakeOdoo();
+  const company = [1, "Company"];
+  const warehouses = [1, 2].map((id) => ({
+    id,
+    name: `Warehouse ${id}`,
+    company_id: company,
+    lot_stock_id: [id + 10, "Stock"],
+    out_type_id: [id + 20, "Deliveries"],
+    delivery_steps: "ship_only",
+  }));
+  const operations = warehouses.map((warehouse) => ({
+    id: warehouse.out_type_id[0],
+    code: "outgoing",
+    company_id: company,
+    warehouse_id: [warehouse.id, warehouse.name],
+    default_location_src_id: warehouse.lot_stock_id,
+    default_location_dest_id: [30, "Customers"],
+  }));
+  const locations = [
+    { id: 11, usage: "internal", company_id: company },
+    { id: 12, usage: "internal", company_id: company },
+    { id: 30, usage: "customer", company_id: false },
+  ];
+  const fetcher = vi.fn(async (url: URL, init: RequestInit) => {
+    const { ids } = JSON.parse(String(init.body)) as { ids?: number[] };
+    if (url.pathname.includes("stock.warehouse")) return Response.json(warehouses);
+    if (url.pathname.includes("stock.picking.type"))
+      return Response.json(operations.filter((row) => ids?.includes(Number(row.id))));
+    return Response.json(locations.filter((row) => ids?.includes(row.id)));
+  });
+  vi.stubGlobal("fetch", fetcher);
+
+  const result = await checkOdooConnection();
+  expect(result.map((warehouse) => warehouse.warehouseId)).toEqual([1, 2]);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
 test("credentials never go to private or non-Odoo destinations", async () => {
   fakeOdoo();
   vi.stubEnv("ODOO_URL", "https://127.0.0.1");

@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import db from "../app/db.server";
-import { enqueuePaidOrder, workerOwner } from "../app/sync/jobs.server";
+import { enqueuePaidOrder, getWorkerOwner } from "../app/sync/jobs.server";
 type MoveValues = {
   uom_id?: number;
   product_id: number;
@@ -42,6 +42,7 @@ type FakePicking = {
   moves: FakeMove[];
 };
 type Args = {
+  domain?: [string, string, unknown][];
   ids?: number[];
   vals_list?: {
     origin: string;
@@ -80,10 +81,13 @@ export async function activate() {
     where: { id: "sync" },
     create: {
       id: "sync",
-      owner: workerOwner,
+      owner: getWorkerOwner(),
       expiresAt: new Date(Date.now() + 600000),
     },
-    update: { owner: workerOwner, expiresAt: new Date(Date.now() + 600000) },
+    update: {
+      owner: getWorkerOwner(),
+      expiresAt: new Date(Date.now() + 600000),
+    },
   });
   await db.syncSettings.create({
     data: {
@@ -110,6 +114,15 @@ export function fakeOdoo() {
     optionalTracking: false,
     onlineUom: false,
     matches: 1,
+    productSku: "SKU-1",
+    extraProducts: [] as {
+      id: number;
+      default_code: string;
+      free_qty?: number;
+      tracking?: string;
+    }[],
+    beforeRequest: undefined as
+      undefined | ((model: string, method: string) => Promise<void>),
     unit: 1,
     kit: false,
     wizard: false,
@@ -131,6 +144,7 @@ export function fakeOdoo() {
     const [model, method] = new URL(url).pathname.split("/").slice(-2);
     const args = JSON.parse(String(init?.body)) as Args;
     state.calls.push({ model, method, args });
+    await state.beforeRequest?.(model, method);
     let result: unknown = true;
     if (model === "ir.model.data") {
       if (state.denyMetadataRead)
@@ -198,10 +212,10 @@ export function fakeOdoo() {
       };
     else if (model === "product.product") {
       if (method === "read" && state.onStockRead) await state.onStockRead();
-      result = Array.from({ length: state.matches }, (_, i) => ({
+      const products = Array.from({ length: state.matches }, (_, i) => ({
         id: 10 + i,
         name: "Item",
-        default_code: "SKU-1",
+        default_code: state.productSku,
         active: true,
         company_id: [1, "Company"],
         is_storable: true,
@@ -212,6 +226,10 @@ export function fakeOdoo() {
         lst_price: state.salesPrice,
         currency_id: [1, "USD"],
       }));
+      result = [
+        ...products,
+        ...state.extraProducts.map((p) => ({ ...products[0], ...p })),
+      ];
     } else if (model === "stock.move" && method === "fields_get") {
       result = {
         [state.onlineUom ? "uom_id" : "product_uom"]: { type: "many2one" },
@@ -243,15 +261,15 @@ export function fakeOdoo() {
         );
       state.creates++;
       state.pickings.push({
-        id: 42,
-        name: "WH/OUT/42",
+        id: 41 + state.creates,
+        name: "WH/OUT/" + (41 + state.creates),
         state: "draft",
         origin: vals.origin,
         company_id: [vals.company_id, "Company"],
         location_id: [vals.location_id, "Stock"],
         location_dest_id: [vals.location_dest_id, "Customer"],
         picking_type_id: [vals.picking_type_id, "Delivery"],
-        move_ids: [50],
+        move_ids: vals.move_ids.map((_, i) => 50 + i),
         moves: vals.move_ids.map((c, i) => ({
           ...c[2],
           id: 50 + i,
@@ -270,29 +288,35 @@ export function fakeOdoo() {
         state.loseCreate = false;
         throw new Error("Response lost secret-key");
       }
-      result = [42];
+      result = [41 + state.creates];
     } else if (
       model === "stock.picking" &&
       ["read", "search_read"].includes(method)
     )
-      result = state.pickings.map((p) => ({
-        id: p.id,
-        name: p.name,
-        state: p.state,
-        origin: p.origin,
-        company_id: p.company_id,
-        location_id: p.location_id,
-        location_dest_id: p.location_dest_id,
-        picking_type_id: p.picking_type_id,
-        move_ids: p.move_ids,
-      }));
+      result = state.pickings
+        .filter((p) =>
+          method === "read"
+            ? args.ids?.includes(p.id)
+            : args.domain?.[0][2] === p.origin,
+        )
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          state: p.state,
+          origin: p.origin,
+          company_id: p.company_id,
+          location_id: p.location_id,
+          location_dest_id: p.location_dest_id,
+          picking_type_id: p.picking_type_id,
+          move_ids: p.move_ids,
+        }));
     else if (model === "stock.picking" && method === "action_confirm") {
-      state.pickings[0].state = "confirmed";
-      state.pickings[0].moves.forEach((m) => {
+      state.pickings.at(-1)!.state = "confirmed";
+      state.pickings.at(-1)!.moves.forEach((m) => {
         m.state = "confirmed";
       });
     } else if (model === "stock.picking" && method === "action_assign") {
-      const p = state.pickings[0];
+      const p = state.pickings.at(-1)!;
       p.state = state.insufficient ? "confirmed" : "assigned";
       p.moves.forEach((m, i) => {
         m.state = p.state;
@@ -302,13 +326,15 @@ export function fakeOdoo() {
         m.move_line_ids = [100 + i];
       });
     } else if (model === "stock.move" && method === "read")
-      result = state.pickings[0].moves.map((m) =>
-        state.onlineUom
-          ? { ...m, product_uom: undefined, uom_id: m.product_uom }
-          : m,
-      );
+      result = state.pickings
+        .at(-1)!
+        .moves.map((m) =>
+          state.onlineUom
+            ? { ...m, product_uom: undefined, uom_id: m.product_uom }
+            : m,
+        );
     else if (model === "stock.move.line" && method === "read")
-      result = state.pickings[0].moves.flatMap((m) =>
+      result = state.pickings.at(-1)!.moves.flatMap((m) =>
         m.move_line_ids.map((id) => ({
           id,
           move_id: [m.id, "Move"],
@@ -321,8 +347,9 @@ export function fakeOdoo() {
         })),
       );
     else if (model === "stock.move" && method === "write") {
-      state.pickings[0].moves
-        .filter((m) => args.ids?.includes(m.id))
+      state.pickings
+        .at(-1)!
+        .moves.filter((m) => args.ids?.includes(m.id))
         .forEach((m) => Object.assign(m, args.vals));
       if (state.redirectOnPick) state.lineSource = 99;
     } else if (model === "stock.picking" && method === "button_validate") {
@@ -335,8 +362,8 @@ export function fakeOdoo() {
         };
       else {
         state.validates++;
-        state.pickings[0].state = "done";
-        state.pickings[0].moves.forEach((m) => {
+        state.pickings.at(-1)!.state = "done";
+        state.pickings.at(-1)!.moves.forEach((m) => {
           m.state = "done";
           state.stock -= m.quantity;
         });

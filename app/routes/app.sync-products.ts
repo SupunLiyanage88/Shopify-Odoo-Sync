@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { LoaderFunctionArgs } from "react-router";
 import db from "../db.server";
+import { databaseTable } from "../db-tables.server";
 import { authenticate } from "../shopify.server";
 import { assertShop } from "../sync/jobs.server";
 
@@ -129,7 +130,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         FROM (VALUES ${ids}) AS visible(id, observed_at)
         CROSS JOIN LATERAL (
           SELECT "variantId", "previous", "target", "currency", "status", "error", "createdAt"
-          FROM "PricePublish"
+          FROM ${databaseTable("PricePublish")}
           WHERE "shop" = ${shop} AND "variantId" = visible.id AND "status" = 'synced'
           ORDER BY "createdAt" DESC, "id" DESC LIMIT 1
         ) AS entry
@@ -138,7 +139,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         FROM (VALUES ${ids}) AS visible(id, observed_at)
         CROSS JOIN LATERAL (
           SELECT "variantId", "previous", "target", "currency", "status", "error", "createdAt"
-          FROM "PricePublish"
+          FROM ${databaseTable("PricePublish")}
           WHERE "shop" = ${shop} AND "variantId" = visible.id AND "catalogAt" = visible.observed_at
           ORDER BY "createdAt" DESC, "id" DESC LIMIT 1
         ) AS entry

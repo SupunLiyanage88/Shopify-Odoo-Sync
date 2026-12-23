@@ -1,14 +1,52 @@
 import db from "../db.server";
 import { assertExecutionTime, executionDeadline } from "./execution.server";
-import { assertShop, publicError, SyncError, workerOwner } from "./jobs.server";
-import { processOdooDelivery } from "./odoo.server";
+import {
+  assertShop,
+  getWorkerOwner,
+  publicError,
+  SyncError,
+} from "./jobs.server";
+import { processDueDeliveries } from "./odoo.server";
 import { publishPrices } from "./prices.server";
 import { publishInventory, reconcileOrders } from "./shopify.server";
+import { recoverSkuOrders } from "./sku-recovery.server";
 let running = false;
 
-export async function runSyncCycle(now: Date): Promise<void> {
+export type SyncPhase = "all" | "stock" | "prices";
+
+async function runStockCycle(shop: string, now: Date) {
+  let phase = "heartbeat";
+  try {
+    await db.syncSettings.update({
+      where: { shop },
+      data: { heartbeat: new Date() },
+    });
+    phase = "reconcileOrders";
+    await reconcileOrders(shop);
+    phase = "recoverSkuOrders";
+    await recoverSkuOrders(shop, now);
+    phase = "processDueDeliveries";
+    await processDueDeliveries(shop, now);
+    phase = "assertExecutionTime";
+    assertExecutionTime();
+    phase = "publishInventory";
+    await publishInventory(shop);
+  } catch (error) {
+    console.error("[sync] Stock cycle failed", { phase, errorType: error instanceof SyncError ? "SyncError" : error instanceof Error ? "Error" : "non-Error" });
+    await db.syncSettings.update({
+      where: { shop },
+      data: { error: publicError(error) },
+    });
+  }
+}
+
+export async function runSyncCycle(
+  now: Date,
+  phase: SyncPhase = "all",
+): Promise<void> {
   if (process.env.VERCEL && process.env.VERCEL_ENV !== "production") return;
   if (running) return;
+  const workerOwner = getWorkerOwner();
   running = true;
   let renewal: ReturnType<typeof setInterval> | undefined;
   let ownsLease = false;
@@ -46,37 +84,18 @@ export async function runSyncCycle(now: Date): Promise<void> {
     }, 15000);
     renewal.unref();
     const shops = await db.syncSettings.findMany({
-      where: { installed: true, enabled: true },
+      where: {
+        installed: true,
+        enabled: true,
+        ...(phase === "prices" ? { pricePublishing: true } : {}),
+      },
+      select: { shop: true, pricePublishing: true },
     });
     for (const settings of shops) {
       assertShop(settings.shop);
-      try {
-        await db.syncSettings.update({
-          where: { shop: settings.shop },
-          data: { heartbeat: new Date() },
-        });
-        await reconcileOrders(settings.shop);
-        const jobs = await db.syncJob.findMany({
-          where: {
-            shop: settings.shop,
-            status: { in: ["queued", "retry", "processing"] },
-            nextAttempt: { lte: now },
-          },
-          orderBy: { createdAt: "asc" },
-        });
-        for (const job of jobs) {
-          assertExecutionTime();
-          await processOdooDelivery(job.id);
-        }
-        assertExecutionTime();
-        await publishInventory(settings.shop);
-      } catch (error) {
-        await db.syncSettings.update({
-          where: { shop: settings.shop },
-          data: { error: publicError(error) },
-        });
-      }
-      if (settings.pricePublishing) await publishPrices(settings.shop);
+      if (phase !== "prices") await runStockCycle(settings.shop, now);
+      if (phase !== "stock" && settings.pricePublishing)
+        await publishPrices(settings.shop);
     }
   } finally {
     if (renewal) clearInterval(renewal);
@@ -94,6 +113,7 @@ export async function runSyncCycle(now: Date): Promise<void> {
 export async function startSyncWorker(): Promise<() => Promise<void>> {
   if (!process.env.ALLOWED_SHOP)
     throw new SyncError("Set ALLOWED_SHOP before starting the worker.");
+  const workerOwner = getWorkerOwner();
   const workerId = `worker:${workerOwner}`;
   await db.workerLease.deleteMany({
     where: { id: { startsWith: "worker:" }, expiresAt: { lte: new Date() } },

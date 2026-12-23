@@ -185,6 +185,10 @@ test("paid order details show captured balances and preserve missing history", (
   state.data.view = "activity";
   const order = {
     id: "job-101",
+    batchCount: 0,
+    autoCheck: false,
+    nextAttempt: "2026-11-21T10:05:00Z",
+    deliveries: [],
     paidAt: "2026-11-21T10:00:00Z",
     orderId: "101",
     locationId: "gid://shopify/Location/1",
@@ -209,6 +213,9 @@ test("paid order details show captured balances and preserve missing history", (
   };
   state.data.jobs = [order, { ...order, id: "job-100", orderId: "100" }];
   expect(render()).not.toContain("Demo product");
+  state.data.jobs[0] = { ...order, status: "blocked", batchCount: 1 };
+  expect(render()).toContain("Partially synced");
+  state.data.jobs[0] = order;
   state.data.details = order;
   const html = render();
   expect(html).toContain("Demo product");

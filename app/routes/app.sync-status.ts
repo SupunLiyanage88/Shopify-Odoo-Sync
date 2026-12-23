@@ -7,19 +7,19 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
   assertShop(session.shop);
   const now = new Date();
-  const [run, worker] = await Promise.all([
-    db.workerLease.findFirst({
-      where: { id: "sync", expiresAt: { gt: now } },
-      select: { deadlineAt: true },
-    }),
-    db.workerLease.findFirst({
-      where: { id: { startsWith: "worker:" }, expiresAt: { gt: now } },
-      select: { id: true },
-    }),
-  ]);
+  const lease = await db.workerLease.findFirst({
+    where: {
+      expiresAt: { gt: now },
+      OR: [{ id: "sync" }, { id: { startsWith: "worker:" } }],
+    },
+    // "sync" sorts before "worker:*" and carries the active cycle deadline.
+    orderBy: { id: "asc" },
+    select: { id: true, deadlineAt: true },
+  });
+  const run = lease?.id === "sync" ? lease : null;
   return Response.json(
     {
-      state: run || worker ? "running" : "stopped",
+      state: lease ? "running" : "stopped",
       ...(run && { activeCycle: true }),
       ...(run?.deadlineAt && {
         deadlineAt: run.deadlineAt.toISOString(),

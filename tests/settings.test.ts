@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { fakeShopify } from "./shopify-fake";
-import { activate, shop, mapping, fakeOdoo } from "./fixtures";
+import { activate, shop, mapping, fakeOdoo, paid } from "./fixtures";
+import { enqueuePaidOrder, paidLines } from "../app/sync/jobs.server";
 import db from "../app/db.server";
 import { applySettingsAction } from "../app/sync/settings.server";
 import { loader as catalog } from "../app/routes/app.sync-products";
@@ -65,6 +66,53 @@ test("verifying connections returns the choices for the location form", async ()
   ).toMatchObject({
     warehouseName: result.warehouses?.[0].name,
     locationName: "Shop",
+  });
+});
+test("changing locations while paused preserves queued orders and only remaps new jobs", async () => {
+  fakeShopify();
+  fakeOdoo();
+  const job = await activate();
+  const original = { ...mapping, warehouseId: 4, sourceId: 7, operationId: 8 };
+  await db.syncSettings.update({
+    where: { shop },
+    data: { mapping: original },
+  });
+  await db.syncJob.update({
+    where: { id: job.id },
+    data: { mapping: original },
+  });
+  const save = form({
+    intent: "saveMapping",
+    warehouseId: String(mapping.warehouseId),
+    locationId: mapping.locationId,
+  });
+  await expect(applySettingsAction(shop, save)).rejects.toThrow(/Disable sync/);
+  await applySettingsAction(shop, form({ intent: "disable" }));
+  await applySettingsAction(shop, save);
+  expect(
+    await db.syncSettings.findUniqueOrThrow({ where: { shop } }),
+  ).toMatchObject({
+    mapping,
+    enabled: false,
+    publishing: false,
+    previewAt: null,
+  });
+  await applySettingsAction(shop, form({ intent: "preview" }));
+  await applySettingsAction(
+    shop,
+    form({ intent: "enable", acknowledge: "yes" }),
+  );
+  const next = await enqueuePaidOrder(shop, "paid-102", {
+    ...paid,
+    orderId: "102",
+  });
+  expect(next?.mapping).toEqual(mapping);
+  expect(
+    await db.syncJob.findUniqueOrThrow({ where: { id: job.id } }),
+  ).toMatchObject({
+    mapping: original,
+    status: "queued",
+    lines: job.lines,
   });
 });
 test("publishing requires live test acknowledgement and verified preview", async () => {
@@ -134,6 +182,13 @@ test("retry refreshes a missing SKU before delivery creation without changing pa
       status: "blocked",
       lines: [
         {
+          variantId: "gid://shopify/ProductVariant/12",
+          sku: "ALREADY-MOVED",
+          quantity: 1,
+          inventoryTracked: true,
+          completedDelivery: "WH/OUT/123",
+        },
+        {
           variantId: "gid://shopify/ProductVariant/9",
           sku: null,
           quantity: 2,
@@ -144,8 +199,20 @@ test("retry refreshes a missing SKU before delivery creation without changing pa
   });
   await applySettingsAction(shop, form({ intent: "retryJob", id: j.id }));
   expect(
-    (await db.syncJob.findUniqueOrThrow({ where: { id: j.id } })).lines,
+    paidLines(
+      await db.syncJob.findUniqueOrThrow({
+        where: { id: j.id },
+        include: { progress: true },
+      }),
+    ),
   ).toEqual([
+    {
+      variantId: "gid://shopify/ProductVariant/12",
+      sku: "ALREADY-MOVED",
+      quantity: 1,
+      inventoryTracked: true,
+      completedDelivery: "WH/OUT/123",
+    },
     {
       variantId: "gid://shopify/ProductVariant/9",
       sku: "SKU-1",

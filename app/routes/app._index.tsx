@@ -11,9 +11,9 @@ import db from "../db.server";
 import {
   assertShop,
   parseMapping,
+  paidLines,
   publicError,
   type Mapping,
-  type PaidOrder,
   type PaidOrderInventory,
 } from "../sync/jobs.server";
 import { applySettingsAction } from "../sync/settings.server";
@@ -31,6 +31,9 @@ const jobFields = {
   paidAt: true,
   status: true,
   deliveryName: true,
+  batchCount: true,
+  autoCheck: true,
+  nextAttempt: true,
   error: true,
 } as const;
 
@@ -44,6 +47,7 @@ const jobLabels: Record<string, string> = {
   manual: "Handled manually",
 };
 const publishLabels: Record<string, string> = {
+  aligned: "Already aligned",
   synced: "Published",
   pending: "Pending",
   not_sent: "Unsent",
@@ -53,6 +57,27 @@ const publishLabels: Record<string, string> = {
 };
 
 const historyPageSize = 25;
+
+function InventoryError({ shop, message }: { shop: string; message: string }) {
+  const order = /^Shopify order (\d+): paid-order deduction/.exec(message)?.[1];
+  return (
+    <p className={styles.errorText}>
+      {message}
+      {order && (
+        <>
+          {" "}
+          <a
+            href={`https://${shop}/admin/orders/${order}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Open order in Shopify
+          </a>
+        </>
+      )}
+    </p>
+  );
+}
 
 function HistoryLinks({
   links,
@@ -208,6 +233,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
           select: {
             ...jobFields,
             lines: true,
+            progress: true,
+            deliveries: {
+              orderBy: { batch: "asc" },
+              select: {
+                deliveryName: true,
+                inventory: true,
+                confirmedAt: true,
+              },
+            },
             mapping: true,
             inventoryAfter: true,
           },
@@ -295,12 +329,27 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const jobs = orderPage.slice(0, historyPageSize);
   if (selectedOrder && !jobs.some((job) => job.id === selectedOrder.id)) {
     const { id, orderId, paidAt, status, deliveryName, error } = selectedOrder;
-    jobs.unshift({ id, orderId, paidAt, status, deliveryName, error });
+    jobs.unshift({
+      id,
+      orderId,
+      paidAt,
+      status,
+      deliveryName,
+      error,
+      batchCount: selectedOrder.batchCount,
+      autoCheck: selectedOrder.autoCheck,
+      nextAttempt: selectedOrder.nextAttempt,
+    });
   }
   const details = selectedOrder
     ? {
         id: selectedOrder.id,
-        lines: selectedOrder.lines as PaidOrder["lines"],
+        lines: paidLines(selectedOrder),
+        deliveries: selectedOrder.deliveries.map((d) => ({
+          ...d,
+          confirmedAt: d.confirmedAt.toISOString(),
+          inventory: d.inventory as PaidOrderInventory | null,
+        })),
         inventoryAfter:
           selectedOrder.inventoryAfter as PaidOrderInventory | null,
         locationId: (selectedOrder.mapping as Mapping).locationId,
@@ -316,7 +365,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     workerDelayed: Boolean(
       settings.enabled &&
       settings.heartbeat &&
-      Date.now() - settings.heartbeat.getTime() > 5 * 60_000,
+      Date.now() - settings.heartbeat.getTime() >
+        (process.env.CLOUDFLARE_CONNECTOR === "true" ? 12 : 5) * 60_000,
     ),
     query: query.toString(),
     overview,
@@ -340,7 +390,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
       warehouseName: settings.warehouseName,
       locationName: settings.locationName,
     },
-    jobs: jobs.map((job) => ({ ...job, paidAt: job.paidAt.toISOString() })),
+    jobs: jobs.map((job) => ({
+      ...job,
+      paidAt: job.paidAt.toISOString(),
+      nextAttempt: job.nextAttempt.toISOString(),
+    })),
     holds: holdPage.slice(0, historyPageSize),
     orderHistory: historyLinks(orderPage),
     correctionHistory: historyLinks(holdPage),
@@ -752,7 +806,9 @@ export default function Index() {
                               : styles.badge
                         }
                       >
-                        {jobLabels[job.status] ?? job.status}
+                        {job.status === "blocked" && job.batchCount > 0
+                          ? "Partially synced"
+                          : (jobLabels[job.status] ?? job.status)}
                       </span>
                     </div>
                     <p className={styles.hint}>
@@ -760,9 +816,16 @@ export default function Index() {
                       <time dateTime={job.paidAt}>
                         {formatTime(job.paidAt)}
                       </time>
+                      {job.batchCount > 0 &&
+                        ` · ${job.batchCount} confirmed Odoo ${job.batchCount === 1 ? "delivery" : "deliveries"}`}
                       {job.deliveryName &&
                         ` · Odoo delivery ${job.deliveryName}`}
                     </p>
+                    {job.autoCheck && job.status === "blocked" && (
+                      <p className={styles.hint}>
+                        Next automatic check from {formatTime(job.nextAttempt)}
+                      </p>
+                    )}
                     {job.error && (
                       <p className={styles.errorText}>{job.error}</p>
                     )}
@@ -786,14 +849,30 @@ export default function Index() {
                     </Link>
                     {details && (
                       <div className={styles.detailBody}>
-                        {details.inventoryAfter ? (
+                        {details.deliveries.length ? (
+                          details.deliveries.map((delivery) => (
+                            <p
+                              key={delivery.deliveryName}
+                              className={styles.hint}
+                            >
+                              {delivery.deliveryName} ·{" "}
+                              {delivery.inventory
+                                ? "Stock captured " +
+                                  formatTime(delivery.inventory.capturedAt)
+                                : "Confirmed " +
+                                  formatTime(delivery.confirmedAt) +
+                                  " · No snapshot"}{" "}
+                              (Sri Lanka time)
+                            </p>
+                          ))
+                        ) : details.inventoryAfter ? (
                           <p className={styles.hint}>
                             Captured{" "}
                             <time dateTime={details.inventoryAfter.capturedAt}>
                               {formatTime(details.inventoryAfter.capturedAt)}
                             </time>{" "}
-                            (Sri Lanka time), after Odoo delivery and before any
-                            Shopify publishing.
+                            (Sri Lanka time), after the latest Odoo delivery and
+                            before any Shopify publishing.
                           </p>
                         ) : (
                           <p className={styles.hint}>
@@ -815,10 +894,15 @@ export default function Index() {
                         </p>
                         <ul className={styles.products}>
                           {details.lines.map((line, lineIndex) => {
-                            const available =
-                              details.inventoryAfter?.shopify[line.variantId];
+                            const snapshot = details.deliveries.length
+                              ? details.deliveries.find(
+                                  (d) =>
+                                    d.deliveryName === line.completedDelivery,
+                                )?.inventory
+                              : details.inventoryAfter;
+                            const available = snapshot?.shopify[line.variantId];
                             const free = line.sku
-                              ? details.inventoryAfter?.odoo[line.sku]
+                              ? snapshot?.odoo[line.sku]
                               : undefined;
                             return (
                               <li key={lineIndex} className={styles.product}>
@@ -834,7 +918,14 @@ export default function Index() {
                                     {line.sku
                                       ? `SKU ${line.sku}`
                                       : "SKU unavailable"}
+                                    {line.completedDelivery &&
+                                      ` · ${line.completedDelivery}`}
                                   </p>
+                                  {line.issue && (
+                                    <p className={styles.errorText}>
+                                      {line.issue}
+                                    </p>
+                                  )}
                                 </div>
                                 <dl className={styles.productBalances}>
                                   <div>
@@ -846,10 +937,13 @@ export default function Index() {
                                     <dd>
                                       {!line.inventoryTracked
                                         ? "Untracked"
-                                        : job.status === "synced" &&
-                                            job.deliveryName
-                                          ? `−${line.quantity}`
-                                          : "Unconfirmed"}
+                                        : line.manual
+                                          ? "Handled manually"
+                                          : line.completedDelivery ||
+                                              (job.status === "synced" &&
+                                                job.deliveryName)
+                                            ? `−${line.quantity}`
+                                            : "Unconfirmed"}
                                     </dd>
                                   </div>
                                   <div>
@@ -883,6 +977,16 @@ export default function Index() {
                       <fetcher.Form method="post">
                         <input type="hidden" name="intent" value="retryJob" />
                         <input type="hidden" name="id" value={job.id} />
+                        {job.status !== "retry" && (
+                          <label className={styles.checkbox}>
+                            <input
+                              type="checkbox"
+                              name="approveSkuChange"
+                              value="yes"
+                            />
+                            I verified any changed Shopify SKUs against Odoo.
+                          </label>
+                        )}
                         <s-button
                           type="submit"
                           disabled={busy || undefined}
@@ -938,7 +1042,7 @@ export default function Index() {
                     </strong>
                     <span
                       className={
-                        p.status === "synced"
+                        p.status === "synced" || p.status === "aligned"
                           ? styles.successBadge
                           : styles.warningBadge
                       }
@@ -966,10 +1070,14 @@ export default function Index() {
                           ? "Published available"
                           : "Target available"}
                       </dt>
-                      <dd>{p.target}</dd>
+                      <dd>
+                        {p.status === "blocked" ? "Not published" : p.target}
+                      </dd>
                     </div>
                   </dl>
-                  {p.error && <p className={styles.errorText}>{p.error}</p>}
+                  {p.error && (
+                    <InventoryError shop={data.shop} message={p.error} />
+                  )}
                 </li>
               ))}
             </ul>
@@ -1077,6 +1185,11 @@ export default function Index() {
                       value="confirmManualCorrection"
                     />
                     <input type="hidden" name="id" value={hold.id} />
+                    <label className={styles.checkbox}>
+                      <input type="checkbox" name="wholeOrder" value="yes" />
+                      For an uncertain delivery or order-wide correction, I
+                      reconciled every remaining item in Odoo.
+                    </label>
                     <label className={styles.checkbox}>
                       <input
                         type="checkbox"
@@ -1214,7 +1327,7 @@ export default function Index() {
                     <p className={styles.hint}>
                       {data.settings.enabled
                         ? "Disable sync before changing locations."
-                        : "Test connections first to load available locations. Saving locations requires a new stock preview."}
+                        : "Test connections to load locations. Existing orders in the queue keep their original warehouse and Shopify location. Preview stock again after saving."}
                     </p>
                     <div>
                       <s-button

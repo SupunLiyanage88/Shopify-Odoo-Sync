@@ -1,10 +1,13 @@
 import { fakeShopify } from "./shopify-fake";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@prisma/client";
 import { expect, test, vi } from "vitest";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../app/shopify.server";
 import db from "../app/db.server";
 import { loader as productLoader } from "../app/routes/app.sync-products";
 import { saveCatalog } from "../app/sync/catalog.server";
+import { loadOverview } from "../app/sync/dashboard.server";
 import * as shopifySync from "../app/sync/shopify.server";
 import * as odooSync from "../app/sync/odoo.server";
 import { action } from "../app/routes/webhooks.orders";
@@ -51,6 +54,26 @@ test("setup loader shows safe status without returning credentials", async () =>
   expect(result).toMatchObject({ settings: { enabled: true } });
   expect(JSON.stringify(result)).not.toContain("private-odoo-key");
   expect(JSON.stringify(result)).not.toContain("private-shopify-secret");
+});
+
+test("overview queries the connector schema through the PostgreSQL driver adapter", async () => {
+  const connectionString = process.env.DATABASE_URL!;
+  const schema = new URL(connectionString).searchParams.get("schema")!;
+  const client = new PrismaClient({
+    adapter: new PrismaPg({ connectionString }, { schema }),
+  });
+  const originalQuery = db.$queryRaw;
+  db.$queryRaw = client.$queryRaw.bind(client);
+  try {
+    await expect(loadOverview(shop, ["failed"], ["queued"])).resolves.toMatchObject({
+      orders: 0,
+      pending: 0,
+      corrections: 0,
+    });
+  } finally {
+    db.$queryRaw = originalQuery;
+    await client.$disconnect();
+  }
 });
 
 test("opening a configured dashboard does not wait for external APIs", async () => {
