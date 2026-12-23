@@ -15,17 +15,24 @@ let running = false;
 export type SyncPhase = "all" | "stock" | "prices";
 
 async function runStockCycle(shop: string, now: Date) {
+  let phase = "heartbeat";
   try {
     await db.syncSettings.update({
       where: { shop },
       data: { heartbeat: new Date() },
     });
+    phase = "reconcileOrders";
     await reconcileOrders(shop);
+    phase = "recoverSkuOrders";
     await recoverSkuOrders(shop, now);
+    phase = "processDueDeliveries";
     await processDueDeliveries(shop, now);
+    phase = "assertExecutionTime";
     assertExecutionTime();
+    phase = "publishInventory";
     await publishInventory(shop);
   } catch (error) {
+    console.error("[sync] Stock cycle failed", { phase, errorType: error instanceof SyncError ? "SyncError" : error instanceof Error ? "Error" : "non-Error" });
     await db.syncSettings.update({
       where: { shop },
       data: { error: publicError(error) },

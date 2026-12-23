@@ -201,3 +201,18 @@ test("worker renews its online heartbeat while waiting for the next sync cycle",
   }
   expect(await db.workerLease.findUnique({ where })).toBeNull();
 });
+test("stock cycle logs its phase without leaking exception details", async () => {
+  await activate();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const update = vi.spyOn(db.syncSettings, "update").mockImplementationOnce(() => {
+    throw new Error("sensitive test detail");
+  });
+  try {
+    await runSyncCycle(new Date(), "stock");
+    expect(log).toHaveBeenCalledWith("[sync] Stock cycle failed", { phase: "heartbeat", errorType: "Error" });
+    expect(JSON.stringify(log.mock.calls)).not.toContain("sensitive test detail");
+  } finally {
+    update.mockRestore();
+    log.mockRestore();
+  }
+});
