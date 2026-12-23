@@ -12,7 +12,12 @@ export function deductionBlocks(jobs: Job[]) {
   // Keep one deterministic example per blocker even when many orders overlap.
   for (const { orderId, lines } of jobs) {
     for (const line of lines as PaidOrder["lines"]) {
-      if (line.inventoryTracked === false) continue;
+      if (
+        line.inventoryTracked === false ||
+        line.completedDelivery ||
+        line.manual
+      )
+        continue;
       if (line.sku?.trim() && !bySku.has(line.sku))
         bySku.set(line.sku, orderId);
       if (line.variantId) {

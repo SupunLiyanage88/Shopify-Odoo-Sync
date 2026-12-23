@@ -1,5 +1,5 @@
 import { lookup } from "node:dns/promises";
-import type { Prisma, SyncSettings } from "@prisma/client";
+import { Prisma, type SyncSettings } from "@prisma/client";
 import db from "../db.server";
 import { syncFetch } from "./transport.server";
 import {
@@ -11,8 +11,11 @@ import {
   missingReferenceSuffix,
   missingSkuMessage,
   missingSkuPrefix,
-  skuCheckInterval,
+  nextCheck,
+  paidLines,
+  progressUpdates,
   parseMapping,
+  pendingLine,
   publicError,
   SyncError,
   type Mapping,
@@ -133,7 +136,8 @@ export async function odooCall<T = unknown>(
     });
   } catch (error) {
     if (error instanceof ExecutionDeadlineError) throw error;
-    const message = error instanceof Error ? error.message : "Unknown fetch error";
+    const message =
+      error instanceof Error ? error.message : "Unknown fetch error";
     console.error("[Odoo] Request could not be sent", {
       model,
       method,
@@ -202,10 +206,13 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
       locationId: "",
     }))
     .filter(
-      ({ companyId, sourceId, operationId }) => companyId && sourceId && operationId,
+      ({ companyId, sourceId, operationId }) =>
+        companyId && sourceId && operationId,
     );
   const context = {
-    allowed_company_ids: [...new Set(candidates.map(({ companyId }) => companyId))],
+    allowed_company_ids: [
+      ...new Set(candidates.map(({ companyId }) => companyId)),
+    ],
   };
   const operations = candidates.length
     ? await odooCall<Operation[]>("stock.picking.type", "read", {
@@ -220,7 +227,9 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
         context,
       })
     : [];
-  const operationById = new Map(operations.map((operation) => [operation.id, operation]));
+  const operationById = new Map(
+    operations.map((operation) => [operation.id, operation]),
+  );
   const compatible: Warehouse[] = [];
   for (const warehouse of candidates) {
     const { warehouseId, companyId, sourceId, operationId } = warehouse;
@@ -243,7 +252,10 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
         {
           ids: [
             ...new Set(
-              compatible.flatMap(({ sourceId, destinationId }) => [sourceId, destinationId]),
+              compatible.flatMap(({ sourceId, destinationId }) => [
+                sourceId,
+                destinationId,
+              ]),
             ),
           ],
           fields: ["usage", "company_id"],
@@ -251,7 +263,9 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
         },
       )
     : [];
-  const locationById = new Map(locations.map((location) => [location.id, location]));
+  const locationById = new Map(
+    locations.map((location) => [location.id, location]),
+  );
   const result = compatible.filter(({ sourceId, destinationId, companyId }) => {
     const source = locationById.get(sourceId);
     const destination = locationById.get(destinationId);
@@ -259,7 +273,8 @@ export async function checkOdooConnection(): Promise<Warehouse[]> {
       source?.usage === "internal" &&
       relationId(source.company_id) === companyId &&
       destination?.usage === "customer" &&
-      (!destination.company_id || relationId(destination.company_id) === companyId)
+      (!destination.company_id ||
+        relationId(destination.company_id) === companyId)
     );
   });
   if (!result.length)
@@ -479,59 +494,236 @@ export async function readSellableStock(
   return balances;
 }
 
-export async function processOdooDelivery(jobId: string): Promise<void> {
+type Lookup = {
+  products: Map<string, Product>;
+  issues: Map<string, string>;
+};
+
+async function lookupBatch(skus: string[], mapping: Mapping): Promise<Lookup> {
+  const issues = new Map<string, string>();
+  const products = skus.length
+    ? await resolveProducts([...new Set(skus)], mapping, (sku, error) => {
+        issues.set(sku, error.message);
+      })
+    : new Map<string, Product>();
+  return { products, issues };
+}
+
+// Share only product reads within one bounded group using the same saved location.
+// The Odoo reservation is always checked again before validation.
+export async function processDueDeliveries(shop: string, now: Date) {
+  const jobs = await db.syncJob.findMany({
+    where: {
+      shop,
+      status: { in: ["queued", "retry", "processing"] },
+      nextAttempt: { lte: now },
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true },
+  });
+  for (let start = 0; start < jobs.length; start += 20) {
+    assertExecutionTime();
+    const ids = jobs.slice(start, start + 20).map((j) => j.id);
+    const group = await db.syncJob.findMany({
+      where: { id: { in: ids }, shop },
+      include: { progress: true },
+    });
+    const reads = new Map<string, string[]>();
+    for (const job of group) {
+      if (job.resolved || !job.mapping) continue;
+      const key = JSON.stringify(job.mapping);
+      const skus = reads.get(key) ?? [];
+      for (const line of paidLines(job))
+        if (pendingLine(line) && !line.review && line.sku?.trim())
+          skus.push(line.sku);
+      reads.set(key, skus);
+    }
+    const cache = new Map<string, Promise<Lookup>>();
+    for (const id of ids) {
+      const job = group.find((j) => j.id === id);
+      if (!job || !["queued", "retry", "processing"].includes(job.status))
+        continue;
+      await processOdooDelivery(id, job, (mapping, skus) => {
+        const key = JSON.stringify(mapping);
+        const batch = reads.get(key);
+        if (!batch || batch.length > 250) return lookupBatch(skus, mapping);
+        if (!cache.has(key)) cache.set(key, lookupBatch(batch, mapping));
+        return cache.get(key)!;
+      });
+    }
+  }
+}
+
+class StaleJob extends Error {}
+const loadJob = (id: string) =>
+  db.syncJob.findUniqueOrThrow({ where: { id }, include: { progress: true } });
+
+export async function processOdooDelivery(
+  jobId: string,
+  loaded?: Awaited<ReturnType<typeof loadJob>>,
+  lookup = (mapping: Mapping, skus: string[]) => lookupBatch(skus, mapping),
+): Promise<void> {
   assertExecutionTime();
-  let job = await db.syncJob.findUniqueOrThrow({ where: { id: jobId } });
-  if (["synced", "manual"].includes(job.status)) return;
+  const job = loaded ?? (await loadJob(jobId));
+  if (["synced", "manual", "review"].includes(job.status)) return;
+  let revision = job.revision;
+  let status = job.status;
+  // Every mutation checks the exact state read by this worker, including holds
+  // and administrator retries. Never replace a newer decision in an error path.
+  async function save(data: Prisma.SyncJobUpdateInput) {
+    try {
+      const updated = await db.syncJob.update({
+        where: { id: jobId, revision, status },
+        data: { ...data, revision: { increment: 1 } },
+        select: { revision: true, status: true },
+      });
+      revision = updated.revision;
+      status = updated.status;
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2025"
+      )
+        throw new StaleJob();
+      throw error;
+    }
+  }
   try {
     await assertWritable(job.shop);
+    if (
+      await db.productReview.count({
+        where: { shop: job.shop, orderId: job.orderId, clearedAt: null },
+      })
+    )
+      throw new SyncError(
+        "Outstanding refund or cancellation requires review.",
+        false,
+        true,
+      );
     const mapping = parseMapping(job.mapping),
       context = { allowed_company_ids: [mapping.companyId] };
-    const origin = `shopify:${job.shop}:${job.orderId}`;
+    const original = paidLines(job);
+    let allLines = original;
+    const pending = original.filter(pendingLine);
+    const origin =
+      "shopify:" +
+      job.shop +
+      ":" +
+      job.orderId +
+      (job.batchCount ? ":batch:" + (job.batchCount + 1) : "");
     let resolved = job.resolved as Resolved[] | null;
     if (!resolved) {
-      const lines = (job.lines as PaidOrder["lines"]).filter(
-        (l) => l.inventoryTracked,
+      if (job.deliveryId || job.intent)
+        throw new SyncError(
+          "Missing saved delivery contents. Review manually.",
+          false,
+          true,
+        );
+      if (!pending.length) {
+        await save({ status: "synced", error: null });
+        return;
+      }
+      if (pending.some((l) => !l.variantId && !l.sku?.trim()))
+        throw new SyncError(
+          "No Shopify variant or SKU. Review the order manually.",
+          false,
+          true,
+        );
+      const quantities = new Map<string, number>();
+      const variants = new Map<string, Set<string>>();
+      for (const line of original) {
+        if (!line.inventoryTracked || !line.sku?.trim()) continue;
+        const ids = variants.get(line.sku) ?? new Set<string>();
+        ids.add(line.variantId);
+        variants.set(line.sku, ids);
+        if (pendingLine(line) && !line.review)
+          quantities.set(
+            line.sku,
+            (quantities.get(line.sku) ?? 0) + line.quantity,
+          );
+      }
+      const { products, issues } = await lookup(mapping, [
+        ...quantities.keys(),
+      ]);
+      const problems = new Map(issues);
+      resolved = [];
+      for (const [sku, quantity] of quantities) {
+        const p = products.get(sku);
+        if (variants.get(sku)!.size > 1)
+          problems.set(
+            sku,
+            "Multiple Shopify variants share SKU " +
+              sku +
+              ". Review the references.",
+          );
+        else if (!p) {
+          if (!problems.has(sku))
+            throw new SyncError("Product lookup incomplete.", true);
+        } else if (
+          !Number.isSafeInteger(quantity) ||
+          !Number.isFinite(p.free_qty) ||
+          p.free_qty < quantity
+        )
+          problems.set(
+            sku,
+            "Insufficient Odoo stock for " +
+              sku +
+              ". Replenish stock before retrying.",
+          );
+        else
+          resolved.push({
+            productId: p.id,
+            uomId: relationId(p.uom_id),
+            quantity,
+            sku,
+          });
+      }
+      allLines = original.map((line) =>
+        pendingLine(line) && !line.review
+          ? {
+              ...line,
+              issue: line.sku?.trim()
+                ? problems.get(line.sku)
+                : missingSkuMessage(line.name || line.variantId),
+            }
+          : line,
       );
-      if (!lines.length) {
-        await db.syncJob.update({
-          where: { id: jobId },
-          data: { status: "synced", error: null },
+      const progress = { upsert: progressUpdates(jobId, allLines, original) };
+      if (!resolved.length) {
+        const waiting = allLines.find((l) => pendingLine(l) && !l.review);
+        await save({
+          progress,
+          status: waiting ? "blocked" : "review",
+          autoCheck: !!waiting,
+          error: (waiting ?? allLines.find(pendingLine))?.issue,
+          nextAttempt: nextCheck(new Date(), job.checks),
         });
         return;
       }
-      const blank = lines.find((line) => !line.sku?.trim());
-      if (blank) {
-        const item = blank.name || blank.variantId || "Unidentified order item";
-        if (!blank.variantId)
-          throw new SyncError(
-            `${item}: no Shopify variant or SKU. Review the order manually.`,
-            false,
-            true,
-          );
-        throw new SyncError(missingSkuMessage(item));
-      }
-      const products = await resolveProducts(
-        lines.map((l) => l.sku || ""),
-        mapping,
-      );
-      const aggregate = new Map<number, Resolved>();
-      for (const l of lines) {
-        const p = products.get(l.sku!)!;
-        const old = aggregate.get(p.id);
-        aggregate.set(p.id, {
-          productId: p.id,
-          uomId: relationId(p.uom_id),
-          quantity: (old?.quantity || 0) + l.quantity,
-          sku: l.sku!,
-        });
-      }
-      resolved = [...aggregate.values()];
-      await db.syncJob.update({
-        where: { id: jobId },
-        data: { resolved: resolved as unknown as Prisma.InputJsonValue },
+      await save({
+        progress,
+        resolved: resolved as unknown as Prisma.InputJsonValue,
       });
     }
+    const batchSkus = new Set(resolved.map((move) => move.sku));
+    const inBatch = (line: PaidOrder["lines"][number]) =>
+      pendingLine(line) && !line.review && batchSkus.has(line.sku ?? "");
+    const expected = new Map<string, number>();
+    for (const line of pending)
+      if (inBatch(line) && line.sku)
+        expected.set(line.sku, (expected.get(line.sku) ?? 0) + line.quantity);
+    if (
+      !resolved.length ||
+      batchSkus.size !== resolved.length ||
+      new Set(resolved.map((move) => move.productId)).size !==
+        resolved.length ||
+      resolved.some((move) => expected.get(move.sku) !== move.quantity)
+    )
+      throw new SyncError(
+        "Saved batch differs from pending paid quantities. Review manually.",
+        false,
+        true,
+      );
     const [moveMetadata, lineMetadata] = await Promise.all([
       odooCall<Record<string, { type: string }>>("stock.move", "fields_get", {
         allfields: ["product_uom", "uom_id"],
@@ -589,23 +781,17 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
       method: string,
       args: Record<string, unknown>,
     ): Promise<T> => {
-      await db.syncJob.update({
-        where: { id: jobId },
-        data: { intent, status: "processing" },
-      });
       await assertWritable(job.shop);
+      await save({ intent, status: "processing" });
       let result: T;
       try {
         result = await odooCall<T>(model, method, { ...args, context });
       } catch (error) {
         if (error instanceof SyncError && error.rejected)
-          await db.syncJob.update({
-            where: { id: jobId },
-            data: { intent: null },
-          });
+          await save({ intent: null });
         throw error;
       }
-      await db.syncJob.update({ where: { id: jobId }, data: { intent: null } });
+      // Keep the intent until the response is verified and its result persisted.
       return result;
     };
     if (!picking) {
@@ -642,10 +828,7 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
           false,
           true,
         );
-      await db.syncJob.update({
-        where: { id: jobId },
-        data: { deliveryId: ids[0] },
-      });
+      await save({ deliveryId: ids[0], intent: null });
       [picking] = await odooCall<Picking[]>("stock.picking", "read", {
         ids,
         fields,
@@ -672,13 +855,10 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
         false,
         true,
       );
-    await db.syncJob.update({
-      where: { id: jobId },
-      data: {
-        deliveryId: picking.id,
-        deliveryName: picking.name,
-        intent: null,
-      },
+    await save({
+      deliveryId: picking.id,
+      deliveryName: picking.name,
+      intent: job.intent,
     });
     const sourceLocations = await odooCall<
       { id: number; usage: string; company_id: Relation }[]
@@ -856,6 +1036,7 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
       });
       moves = await readMoves();
       await validateMoves(moves);
+      await save({ intent: null });
       if (
         moves.some(
           (m) => m.state !== "assigned" || m.quantity !== m.product_uom_qty,
@@ -900,7 +1081,7 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
           readOrderAvailability(
             job.shop,
             mapping.locationId,
-            job.lines as PaidOrder["lines"],
+            pending.filter(inBatch),
           ),
         ),
       ]);
@@ -927,34 +1108,100 @@ export async function processOdooDelivery(jobId: string): Promise<void> {
         };
       }
     }
-    await db.syncJob.update({
-      where: { id: jobId },
-      data: { status: "synced", intent: null, error: null, inventoryAfter },
-    });
+    const deliveryName = picking.name || String(picking.id);
+    const lines = allLines.map((line) =>
+      inBatch(line)
+        ? { ...line, completedDelivery: deliveryName, issue: undefined }
+        : line,
+    );
+    const remaining =
+      lines.find((l) => pendingLine(l) && !l.review) ?? lines.find(pendingLine);
+    const confirmed: Prisma.SyncJobUpdateInput = {
+      batchCount: { increment: 1 },
+      checks: 0,
+      attempts: 0,
+      intent: null,
+      deliveries: {
+        create: {
+          batch: job.batchCount + 1,
+          origin,
+          deliveryId: picking.id,
+          deliveryName,
+          items: allLines.flatMap((line, position) =>
+            inBatch(line)
+              ? [
+                  {
+                    position,
+                    sku: line.sku,
+                    variantId: line.variantId,
+                    quantity: line.quantity,
+                  },
+                ]
+              : [],
+          ),
+          inventory: inventoryAfter ?? Prisma.DbNull,
+        },
+      },
+      progress: { upsert: progressUpdates(jobId, lines, allLines) },
+      inventoryAfter: inventoryAfter ?? Prisma.DbNull,
+      ...(remaining
+        ? { resolved: Prisma.DbNull, deliveryId: null, deliveryName: null }
+        : {}),
+    };
+    try {
+      await save({
+        ...confirmed,
+        ...(remaining
+          ? {
+              status: remaining.review ? "review" : "blocked",
+              autoCheck: !remaining.review,
+              error: remaining.issue ?? "Pending items require another check.",
+              nextAttempt: nextCheck(new Date(), 0),
+            }
+          : { status: "synced", autoCheck: false, error: null }),
+      });
+    } catch (error) {
+      if (!(error instanceof StaleJob)) throw error;
+      // A concurrent refund may arrive after Odoo commits. Preserve both the
+      // verified delivery and the newer hold, without reopening the order.
+      const current = await loadJob(jobId);
+      if (
+        current.status === "review" &&
+        current.batchCount === job.batchCount &&
+        current.deliveryId === picking.id &&
+        current.intent === "validate"
+      ) {
+        revision = current.revision;
+        status = current.status;
+        await save(confirmed);
+      }
+    }
   } catch (error) {
+    if (error instanceof StaleJob) return;
     if (error instanceof ExecutionDeadlineError) throw error;
-    job = await db.syncJob.findUniqueOrThrow({ where: { id: jobId } });
     const attempts = job.attempts + 1;
     const message = publicError(error);
     const skuCheck =
-      message.startsWith(missingSkuPrefix) || message.endsWith(missingReferenceSuffix);
+      message.startsWith(missingSkuPrefix) ||
+      message.endsWith(missingReferenceSuffix);
     const transient =
       error instanceof SyncError && error.transient && attempts < 5;
-    await db.syncJob.update({
-      where: { id: jobId },
-      data: {
+    try {
+      await save({
         attempts,
         status: transient
           ? "retry"
           : error instanceof SyncError && error.review
             ? "review"
             : "blocked",
-        nextAttempt: new Date(
-          Date.now() +
-            (skuCheck ? skuCheckInterval : Math.min(600000, 10000 * 2 ** attempts)),
-        ),
+        autoCheck: skuCheck,
+        nextAttempt: skuCheck
+          ? nextCheck(new Date(), job.checks)
+          : new Date(Date.now() + Math.min(600000, 10000 * 2 ** attempts)),
         error: message,
-      },
-    });
+      });
+    } catch (failure) {
+      if (!(failure instanceof StaleJob)) throw failure;
+    }
   }
 }

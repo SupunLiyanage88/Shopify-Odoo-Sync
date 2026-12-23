@@ -44,6 +44,12 @@ model SyncSettings {
 
 model SyncJob {
   id String @id @default(cuid())
+  revision Int @default(0)
+  batchCount Int @default(0)
+  checks Int @default(0)
+  autoCheck Boolean @default(false)
+  progress SyncLine[]
+  deliveries SyncDelivery[]
   shop String
   orderId String
   paidAt DateTime
@@ -66,6 +72,32 @@ model SyncJob {
   @@index([shop, status, updatedAt])
 }
 
+model SyncLine {
+  jobId String
+  position Int
+  sku String?
+  issue String?
+  deliveryName String?
+  manual Boolean @default(false)
+  review Boolean @default(false)
+  job SyncJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  @@id([jobId, position])
+}
+
+model SyncDelivery {
+  jobId String
+  batch Int
+  origin String @unique
+  deliveryId Int
+  deliveryName String
+  items Json
+  inventory Json?
+  confirmedAt DateTime @default(now())
+  job SyncJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  @@id([jobId, batch])
+  @@unique([jobId, deliveryId])
+}
+
 model WebhookReceipt {
   id String @id @default(cuid())
   shop String
@@ -86,6 +118,7 @@ model ProductReview {
   createdAt DateTime @default(now())
   @@unique([shop, eventKey])
   @@index([shop, clearedAt, createdAt, id])
+  @@index([shop, orderId, clearedAt])
 }
 
 model InventoryPublish {

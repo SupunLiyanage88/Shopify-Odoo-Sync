@@ -19,6 +19,7 @@ export function fakeShopify() {
   const state = {
     available: 8,
     currentSku: "SKU-1" as string | null,
+    extraSkus: [] as { id: string; sku: string | null }[],
     committed: 2,
     reserved: 0,
     paid: true,
@@ -241,9 +242,27 @@ export function fakeShopify() {
             },
           ],
         };
+      } else if (query.includes("VerifyCorrections")) {
+        const current = {
+          id: "gid://shopify/ProductVariant/9",
+          sku: state.currentSku,
+        };
+        data = {
+          productVariants: {
+            nodes: [
+              current,
+              ...state.extraSkus,
+              ...(state.duplicate ? [{ ...current, id: "other" }] : []),
+            ],
+            pageInfo: { hasNextPage: false },
+          },
+        };
       } else if (query.includes("CurrentSkus"))
         data = {
-          nodes: [{ id: "gid://shopify/ProductVariant/9", sku: state.currentSku }],
+          nodes: [
+            { id: "gid://shopify/ProductVariant/9", sku: state.currentSku },
+            ...state.extraSkus,
+          ],
         };
       else if (query.includes("Locations"))
         data = {
