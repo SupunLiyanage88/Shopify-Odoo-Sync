@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, type SyncJob } from "@prisma/client";
+import { Prisma, type SyncJob, type SyncLine } from "@prisma/client";
 import db from "../db.server";
 
 export type PaidOrder = {
@@ -11,8 +11,74 @@ export type PaidOrder = {
     name?: string;
     quantity: number;
     inventoryTracked: boolean;
+    completedDelivery?: string;
+    issue?: string;
+    manual?: boolean;
+    review?: boolean;
   }[];
 };
+export function pendingLine(line: PaidOrder["lines"][number]) {
+  return line.inventoryTracked && !line.completedDelivery && !line.manual;
+}
+
+// Positions refer to the immutable paid snapshot, including repeated variants.
+export function paidLines(
+  job: Pick<SyncJob, "lines"> & { progress: SyncLine[] },
+) {
+  const lines = [...(job.lines as PaidOrder["lines"])];
+  for (const row of job.progress) {
+    const line = lines[row.position];
+    if (!line?.inventoryTracked)
+      throw new SyncError("Invalid saved order line.", false, true);
+    lines[row.position] = {
+      ...line,
+      sku: row.sku,
+      ...(row.deliveryName && { completedDelivery: row.deliveryName }),
+      ...(row.review && { review: true }),
+      ...(row.manual && { manual: true }),
+      ...(row.issue && { issue: row.issue }),
+    };
+  }
+  return lines;
+}
+
+export function progressUpdates(
+  jobId: string,
+  lines: PaidOrder["lines"],
+  original: PaidOrder["lines"],
+) {
+  return lines.flatMap((line, position) => {
+    const old = original[position];
+    if (
+      line.sku === old.sku &&
+      line.issue === old.issue &&
+      line.completedDelivery === old.completedDelivery &&
+      line.review === old.review &&
+      line.manual === old.manual
+    )
+      return [];
+    const fields = {
+      sku: line.sku,
+      issue: line.issue ?? null,
+      deliveryName: line.completedDelivery ?? null,
+      manual: !!line.manual,
+      review: !!line.review,
+    };
+    return [
+      {
+        where: { jobId_position: { jobId, position } },
+        create: { position, ...fields },
+        update: fields,
+      },
+    ];
+  });
+}
+
+export function nextCheck(now: Date, checks: number) {
+  return new Date(
+    now.getTime() + skuCheckInterval * Math.min(12, 2 ** Math.min(checks, 4)),
+  );
+}
 export type PaidOrderInventory = {
   capturedAt: string;
   shopify: Record<string, number>;
@@ -109,7 +175,11 @@ export async function assertWritable(shop: string): Promise<void> {
       false,
       true,
     );
-  if (!lease || lease.owner !== getWorkerOwner() || lease.expiresAt <= new Date())
+  if (
+    !lease ||
+    lease.owner !== getWorkerOwner() ||
+    lease.expiresAt <= new Date()
+  )
     throw new SyncError(
       "Worker lease expired; reconciliation is required.",
       true,
@@ -132,11 +202,11 @@ export async function enqueuePaidOrder(
   )
     throw new SyncError("Invalid paid-order snapshot.");
   return db.$transaction(async (tx) => {
-    const exists = await tx.webhookReceipt.findUnique({
-      where: { shop_receiptId: { shop, receiptId } },
+    const receipt = await tx.webhookReceipt.createMany({
+      data: [{ shop, receiptId }],
+      skipDuplicates: true,
     });
-    if (exists) return null;
-    await tx.webhookReceipt.create({ data: { shop, receiptId } });
+    if (!receipt.count) return null;
     const s = await tx.syncSettings.findUnique({ where: { shop } });
     if (
       !s?.installed ||
@@ -146,19 +216,39 @@ export async function enqueuePaidOrder(
     )
       return null;
     parseMapping(s.mapping);
-    const duplicate = await tx.syncJob.findUnique({
-      where: { shop_orderId: { shop, orderId } },
+    const priorReview = await tx.productReview.findFirst({
+      where: { shop, orderId },
+      orderBy: { clearedAt: { sort: "desc", nulls: "first" } },
+      select: { clearedAt: true, reason: true },
     });
-    if (duplicate) return null;
-    return tx.syncJob.create({
-      data: {
-        shop,
-        orderId,
-        paidAt: order.paidAt,
-        lines: order.lines,
-        mapping: s.mapping as Prisma.InputJsonValue,
-      },
+    const [created] = await tx.syncJob.createManyAndReturn({
+      skipDuplicates: true,
+      data: [
+        {
+          shop,
+          orderId,
+          paidAt: order.paidAt,
+          // Only payment fields can enter the immutable snapshot.
+          lines: order.lines.map(
+            ({ variantId, sku, name, quantity, inventoryTracked }) => ({
+              variantId,
+              sku,
+              ...(name ? { name } : {}),
+              quantity,
+              inventoryTracked,
+            }),
+          ),
+          mapping: s.mapping as Prisma.InputJsonValue,
+          ...(priorReview
+            ? {
+                status: priorReview.clearedAt ? "manual" : "review",
+                error: priorReview.reason,
+              }
+            : {}),
+        },
+      ],
     });
+    return created ?? null;
   });
 }
 type WebhookLine = {
@@ -187,19 +277,17 @@ export async function recordReview(
 ): Promise<void> {
   const affected = lines.length ? lines : [{ sku: null }];
   await db.$transaction(async (tx) => {
-    for (const [index, line] of affected.entries())
-      await tx.productReview.upsert({
-        where: { shop_eventKey: { shop, eventKey: `${eventKey}:${index}` } },
-        create: {
-          shop,
-          eventKey: `${eventKey}:${index}`,
-          orderId,
-          sku: line.sku || null,
-          variantId: line.variantId || null,
-          reason,
-        },
-        update: {},
-      });
+    await tx.productReview.createMany({
+      skipDuplicates: true,
+      data: affected.map((line, index) => ({
+        shop,
+        eventKey: eventKey + ":" + index,
+        orderId,
+        sku: line.sku || null,
+        variantId: line.variantId || null,
+        reason,
+      })),
+    });
     if (
       await tx.productReview.count({
         where: { shop, orderId, clearedAt: null },
@@ -207,7 +295,7 @@ export async function recordReview(
     )
       await tx.syncJob.updateMany({
         where: { shop, orderId, status: { not: "synced" } },
-        data: { status: "review", error: reason },
+        data: { status: "review", error: reason, revision: { increment: 1 } },
       });
   });
 }

@@ -3,7 +3,7 @@ import { fakeShopify } from "./shopify-fake";
 import { activate, fakeOdoo, paid, shop } from "./fixtures";
 import db from "../app/db.server";
 import { runSyncCycle, startSyncWorker } from "../app/sync/worker.server";
-import { getWorkerOwner } from "../app/sync/jobs.server";
+import { getWorkerOwner, paidLines } from "../app/sync/jobs.server";
 vi.mock("node:dns/promises", () => ({
   lookup: async () => [{ address: "8.8.8.8", family: 4 }],
 }));
@@ -54,6 +54,67 @@ test("a missing SKU recovers after Shopify and Odoo match, exactly once", async 
   expect(state.stock).toBe(8);
   expect(state.creates).toBe(1);
 });
+
+test.each([null, "SKU-2"])(
+  "a blocked order delivers only undelivered lines after correcting %s",
+  async (sku) => {
+    const s = fakeShopify();
+    const { state } = fakeOdoo();
+    const { id } = await activate();
+    const where = { id };
+    const read = async () => {
+      const job = await db.syncJob.findUniqueOrThrow({
+        where,
+        include: { progress: true, deliveries: true },
+      });
+      return { ...job, lines: paidLines(job) };
+    };
+    const variantId = "gid://shopify/ProductVariant/12";
+    s.extraSkus = [{ id: variantId, sku }];
+    state.stock = 15;
+    await db.syncJob.update({
+      where,
+      data: {
+        status: "blocked",
+        error: "Missing SKU. Check Shopify.",
+        nextAttempt: new Date(0),
+        lines: [
+          ...paid.lines,
+          { variantId, sku, quantity: 1, inventoryTracked: true },
+        ],
+      },
+    });
+    await runSyncCycle(new Date());
+    const partial = await read();
+    expect(partial).toMatchObject({
+      status: "blocked",
+      resolved: null,
+      deliveryId: null,
+      lines: [{ completedDelivery: "WH/OUT/42" }, { sku }],
+    });
+    expect(state.stock).toBe(13);
+    expect(s.available).toBe(13);
+    await db.$disconnect();
+    await runSyncCycle(partial.nextAttempt);
+    expect(state.creates).toBe(1);
+    expect(state.stock).toBe(13);
+
+    const first = state.pickings[0];
+    s.currentSku = "CHANGED-AFTER-DELIVERY";
+    s.extraSkus[0].sku = "SKU-2";
+    state.productSku = "SKU-2";
+    await runSyncCycle((await read()).nextAttempt);
+    await runSyncCycle(new Date());
+    expect(await read()).toMatchObject({
+      status: "synced",
+      lines: [{ sku: "SKU-1" }, { sku: "SKU-2" }],
+    });
+    expect(state.pickings[1].origin).not.toBe(first.origin);
+    expect((await read()).deliveries).toHaveLength(2);
+    expect(state.creates).toBe(2);
+    expect(state.stock).toBe(12);
+  },
+);
 
 test("a deleted variant goes to review without stopping another order", async () => {
   const s = fakeShopify();

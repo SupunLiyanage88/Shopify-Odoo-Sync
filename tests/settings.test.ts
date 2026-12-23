@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { fakeShopify } from "./shopify-fake";
 import { activate, shop, mapping, fakeOdoo, paid } from "./fixtures";
-import { enqueuePaidOrder } from "../app/sync/jobs.server";
+import { enqueuePaidOrder, paidLines } from "../app/sync/jobs.server";
 import db from "../app/db.server";
 import { applySettingsAction } from "../app/sync/settings.server";
 import { loader as catalog } from "../app/routes/app.sync-products";
@@ -182,6 +182,13 @@ test("retry refreshes a missing SKU before delivery creation without changing pa
       status: "blocked",
       lines: [
         {
+          variantId: "gid://shopify/ProductVariant/12",
+          sku: "ALREADY-MOVED",
+          quantity: 1,
+          inventoryTracked: true,
+          completedDelivery: "WH/OUT/123",
+        },
+        {
           variantId: "gid://shopify/ProductVariant/9",
           sku: null,
           quantity: 2,
@@ -192,8 +199,20 @@ test("retry refreshes a missing SKU before delivery creation without changing pa
   });
   await applySettingsAction(shop, form({ intent: "retryJob", id: j.id }));
   expect(
-    (await db.syncJob.findUniqueOrThrow({ where: { id: j.id } })).lines,
+    paidLines(
+      await db.syncJob.findUniqueOrThrow({
+        where: { id: j.id },
+        include: { progress: true },
+      }),
+    ),
   ).toEqual([
+    {
+      variantId: "gid://shopify/ProductVariant/12",
+      sku: "ALREADY-MOVED",
+      quantity: 1,
+      inventoryTracked: true,
+      completedDelivery: "WH/OUT/123",
+    },
     {
       variantId: "gid://shopify/ProductVariant/9",
       sku: "SKU-1",

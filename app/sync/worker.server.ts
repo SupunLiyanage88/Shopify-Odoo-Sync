@@ -1,7 +1,12 @@
 import db from "../db.server";
 import { assertExecutionTime, executionDeadline } from "./execution.server";
-import { assertShop, getWorkerOwner, publicError, SyncError } from "./jobs.server";
-import { processOdooDelivery } from "./odoo.server";
+import {
+  assertShop,
+  getWorkerOwner,
+  publicError,
+  SyncError,
+} from "./jobs.server";
+import { processDueDeliveries } from "./odoo.server";
 import { publishPrices } from "./prices.server";
 import { publishInventory, reconcileOrders } from "./shopify.server";
 import { recoverSkuOrders } from "./sku-recovery.server";
@@ -17,19 +22,7 @@ async function runStockCycle(shop: string, now: Date) {
     });
     await reconcileOrders(shop);
     await recoverSkuOrders(shop, now);
-    const jobs = await db.syncJob.findMany({
-      where: {
-        shop,
-        status: { in: ["queued", "retry", "processing"] },
-        nextAttempt: { lte: now },
-      },
-      orderBy: { createdAt: "asc" },
-      select: { id: true },
-    });
-    for (const job of jobs) {
-      assertExecutionTime();
-      await processOdooDelivery(job.id);
-    }
+    await processDueDeliveries(shop, now);
     assertExecutionTime();
     await publishInventory(shop);
   } catch (error) {
@@ -40,7 +33,10 @@ async function runStockCycle(shop: string, now: Date) {
   }
 }
 
-export async function runSyncCycle(now: Date, phase: SyncPhase = "all"): Promise<void> {
+export async function runSyncCycle(
+  now: Date,
+  phase: SyncPhase = "all",
+): Promise<void> {
   if (process.env.VERCEL && process.env.VERCEL_ENV !== "production") return;
   if (running) return;
   const workerOwner = getWorkerOwner();
